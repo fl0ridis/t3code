@@ -166,7 +166,6 @@ export type LimitPresentations = ReadonlyMap<
     readonly entry: { readonly target: { readonly label: string } };
     readonly serverConfig: {
       readonly cwd?: string | undefined;
-      readonly environment?: { readonly platform: { readonly os: string } } | undefined;
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
@@ -175,6 +174,7 @@ export type LimitPresentations = ReadonlyMap<
 
 /** Versions before 1.1.11 treat `agy -p "/usage"` as a billed LLM turn rather than a read-only slash command. */
 const ANTIGRAVITY_PRINT_USAGE_MIN_VERSION = "1.1.11";
+const SAFE_CLI_COMMAND_PATTERN = /^[A-Za-z0-9._-]+$/u;
 export const ANTIGRAVITY_CLI_ENV_VAR = "T3CODE_ANTIGRAVITY_CLI";
 
 function antigravitySupportsPrintUsage(version: string | null | undefined): boolean {
@@ -190,7 +190,7 @@ export interface AntigravityUsageTarget {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly cwd: string | undefined;
-  readonly platformOs: string | undefined;
+  readonly cliCommand: string | undefined;
   readonly instanceId: ProviderInstanceId;
   readonly displayName: string;
   readonly email: string | undefined;
@@ -222,7 +222,7 @@ export function collectAntigravityUsageTargets(
         environmentId,
         environmentLabel: presentation.entry.target.label,
         cwd: config.cwd,
-        platformOs: config.environment?.platform.os,
+        cliCommand: provider.cliCommand,
         instanceId: provider.instanceId,
         displayName:
           provider.displayName?.trim() || PROVIDER_DISPLAY_NAMES[provider.driver] || "Antigravity",
@@ -237,20 +237,17 @@ export function collectAntigravityUsageTargets(
 }
 
 /**
- * Shell command that invokes the official Antigravity CLI to inspect usage on demand.
- * The server prepends the instance's resolved Antigravity CLI directory to `PATH`.
- * Never passes `--disable-slash-commands`, and falls back to the interactive CLI when the version
- * cannot be confirmed >= 1.1.11 so older builds never spend a turn.
+ * Invokes the server-resolved Antigravity CLI on demand; omits `-p "/usage"` when version < 1.1.11
+ * so older builds never spend a billed turn.
  */
 export function antigravityUsageTerminalCommand(input: {
-  readonly platformOs?: string | undefined;
+  readonly cliCommand?: string | undefined;
   readonly supportsPrintUsage: boolean;
 }): string {
+  const candidate = input.cliCommand?.trim();
+  const command = candidate && SAFE_CLI_COMMAND_PATTERN.test(candidate) ? candidate : "agy";
   const args = input.supportsPrintUsage ? ' -p "/usage"' : "";
-  if (input.platformOs === "win32") {
-    return `agy${args}`;
-  }
-  return `command -v antigravity >/dev/null 2>&1 && antigravity${args} || agy${args}`;
+  return `${command}${args}`;
 }
 
 export function collectExternalUsageLinks(

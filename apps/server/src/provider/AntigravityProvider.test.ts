@@ -143,10 +143,13 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
-  const initialProbe = yield* Deferred.make<EffectAcpSchema.InitializeResponse, ProbeError>();
+  type ProbeResult = EffectAcpSchema.InitializeResponse & {
+    readonly cliCommand?: string | undefined;
+  };
+  const initialProbe = yield* Deferred.make<ProbeResult, ProbeError>();
   const probeCalls = yield* Ref.make(0);
   const safetyCalls = yield* Ref.make(0);
-  const probe = yield* Ref.make<Effect.Effect<EffectAcpSchema.InitializeResponse, ProbeError>>(
+  const probe = yield* Ref.make<Effect.Effect<ProbeResult, ProbeError>>(
     Deferred.await(initialProbe),
   );
   const safety = yield* Ref.make<Effect.Effect<boolean>>(Effect.succeed(options.safe ?? true));
@@ -754,6 +757,27 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           updatedAfterFresh.models.find((model) => model.slug === "carbon")?.aliases,
         ).toContain(ANTIGRAVITY_DEFAULT_MODEL);
       }),
+  );
+
+  it.effect("publishes resolved cliCommand from probe and clears it when missing", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* Deferred.succeed(harness.initialProbe, {
+        ...initializeResult,
+        cliCommand: "antigravity",
+      });
+      yield* harness.initialUpdate;
+      expect((yield* harness.provider.snapshot.getSnapshot).cliCommand).toBe("antigravity");
+
+      yield* Ref.set(harness.probe, Effect.succeed({ ...initializeResult, cliCommand: "agy" }));
+      expect((yield* harness.provider.snapshot.refresh).cliCommand).toBe("agy");
+
+      yield* Ref.set(
+        harness.probe,
+        Effect.fail(new EffectAcpErrors.AcpSpawnError({ cause: { code: "ENOENT" } })),
+      );
+      expect((yield* harness.provider.snapshot.refresh).cliCommand).toBeUndefined();
+    }),
   );
 
   it.effect("does not guess a version before a custom launcher's first handshake", () =>

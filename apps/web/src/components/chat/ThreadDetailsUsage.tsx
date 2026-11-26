@@ -74,12 +74,10 @@ export function ThreadDetailsUsage({
   environmentId,
   environmentLabel,
   cwd,
-  platformOs,
 }: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
   readonly environmentId?: EnvironmentId | undefined;
   readonly environmentLabel?: string | undefined;
   readonly cwd?: string | undefined;
-  readonly platformOs?: string | undefined;
 }) {
   const gt = useGT();
   const nowMinute = useNowMinute();
@@ -98,9 +96,6 @@ export function ThreadDetailsUsage({
                 entry: { target: { label: environmentLabel ?? String(environmentId) } },
                 serverConfig: {
                   cwd,
-                  ...(platformOs !== undefined
-                    ? { environment: { platform: { os: platformOs } } }
-                    : {}),
                   providers: providers.filter(
                     (provider) => provider.instanceId === providerInstanceId,
                   ),

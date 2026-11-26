@@ -37,7 +37,7 @@ type AntigravityUsageTerminalScreenProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly cwd: string;
-  readonly platformOs?: string | undefined;
+  readonly cliCommand?: string | undefined;
   readonly instanceId: string;
   readonly displayName: string;
   readonly supportsPrintUsage: boolean;
@@ -53,7 +53,7 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
     environmentId: rawEnvironmentId,
     environmentLabel,
     cwd,
-    platformOs,
+    cliCommand,
     instanceId: rawInstanceId,
     displayName,
     supportsPrintUsage,
@@ -83,10 +83,10 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
   const usageCommand = useMemo(
     () =>
       antigravityUsageTerminalCommand({
-        platformOs,
+        cliCommand,
         supportsPrintUsage,
       }),
-    [platformOs, supportsPrintUsage],
+    [cliCommand, supportsPrintUsage],
   );
 
   const [terminalSessionDriver] = useState(() =>

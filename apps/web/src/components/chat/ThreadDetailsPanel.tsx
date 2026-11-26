@@ -339,7 +339,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                     String(props.environmentId)
                   }
                   cwd={props.gitCwd ?? serverConfig?.cwd}
-                  platformOs={serverConfig?.environment.platform.os}
                 />
               ) : null}
 

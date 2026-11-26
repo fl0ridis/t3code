@@ -101,7 +101,7 @@ function AntigravityUsageTerminalBody({
 
   const sendUsageCommand = useEffectEvent(() => {
     const command = antigravityUsageTerminalCommand({
-      platformOs: target.platformOs,
+      cliCommand: target.cliCommand,
       supportsPrintUsage: target.supportsPrintUsage,
     });
     void sendData(`${command}\r`);

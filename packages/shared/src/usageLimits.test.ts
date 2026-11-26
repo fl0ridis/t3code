@@ -2044,6 +2044,7 @@ describe("Antigravity on-demand usage terminal helpers", () => {
       driver: ProviderDriverKind.make("antigravity"),
       displayName: "Antigravity Work",
       version: "1.5.1",
+      cliCommand: "antigravity",
       auth: { status: "authenticated", email: "dev@example.com" },
     });
     const oldAntigravity = {
@@ -2051,6 +2052,7 @@ describe("Antigravity on-demand usage terminal helpers", () => {
       instanceId: ProviderInstanceId.make("antigravity_old"),
       displayName: "Antigravity Legacy",
       version: "1.1.10",
+      cliCommand: "agy",
     };
     const signedOut = {
       ...baseAntigravity,
@@ -2067,7 +2069,6 @@ describe("Antigravity on-demand usage terminal helpers", () => {
             entry: { target: { label: "Desk" } },
             serverConfig: {
               cwd: "/repo",
-              environment: { platform: { os: "win32" } },
               providers: [baseAntigravity, oldAntigravity, signedOut, codex],
             },
           },
@@ -2081,7 +2082,7 @@ describe("Antigravity on-demand usage terminal helpers", () => {
         environmentId: EnvironmentId.make("desk"),
         environmentLabel: "Desk",
         cwd: "/repo",
-        platformOs: "win32",
+        cliCommand: "antigravity",
         instanceId: ProviderInstanceId.make("antigravity_main"),
         displayName: "Antigravity Work",
         email: "dev@example.com",
@@ -2094,7 +2095,7 @@ describe("Antigravity on-demand usage terminal helpers", () => {
         environmentId: EnvironmentId.make("desk"),
         environmentLabel: "Desk",
         cwd: "/repo",
-        platformOs: "win32",
+        cliCommand: "agy",
         instanceId: ProviderInstanceId.make("antigravity_old"),
         displayName: "Antigravity Legacy",
         email: "dev@example.com",
@@ -2105,18 +2106,25 @@ describe("Antigravity on-demand usage terminal helpers", () => {
     ]);
   });
 
-  it("formats cross-shell commands and avoids -p /usage on older CLI versions", () => {
-    expect(antigravityUsageTerminalCommand({ platformOs: "win32", supportsPrintUsage: true })).toBe(
+  it("uses the server-resolved CLI command and safely falls back to agy", () => {
+    expect(antigravityUsageTerminalCommand({ cliCommand: "agy", supportsPrintUsage: true })).toBe(
       'agy -p "/usage"',
     );
+    expect(antigravityUsageTerminalCommand({ cliCommand: "agy", supportsPrintUsage: false })).toBe(
+      "agy",
+    );
     expect(
-      antigravityUsageTerminalCommand({ platformOs: "win32", supportsPrintUsage: false }),
-    ).toBe("agy");
+      antigravityUsageTerminalCommand({ cliCommand: "antigravity", supportsPrintUsage: true }),
+    ).toBe('antigravity -p "/usage"');
     expect(
-      antigravityUsageTerminalCommand({ platformOs: "darwin", supportsPrintUsage: true }),
-    ).toBe('command -v antigravity >/dev/null 2>&1 && antigravity -p "/usage" || agy -p "/usage"');
+      antigravityUsageTerminalCommand({ cliCommand: "antigravity", supportsPrintUsage: false }),
+    ).toBe("antigravity");
     expect(
-      antigravityUsageTerminalCommand({ platformOs: "linux", supportsPrintUsage: false }),
-    ).toBe("command -v antigravity >/dev/null 2>&1 && antigravity || agy");
+      antigravityUsageTerminalCommand({ cliCommand: "agy-beta", supportsPrintUsage: true }),
+    ).toBe('agy-beta -p "/usage"');
+    expect(antigravityUsageTerminalCommand({ supportsPrintUsage: true })).toBe('agy -p "/usage"');
+    expect(
+      antigravityUsageTerminalCommand({ cliCommand: "agy; rm -rf /", supportsPrintUsage: true }),
+    ).toBe('agy -p "/usage"');
   });
 });
