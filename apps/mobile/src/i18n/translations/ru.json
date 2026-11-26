@@ -5780,5 +5780,12 @@
   "99451a5d2d40440f": "Отозван: {by}.",
   "3ee30a50b70fffab": "Отозван ({by}): {reason}",
   "201490988858b511": "отозван: {by}",
-  "46d614fa7b4bf1e5": "Запуски воркфлоу"
+  "46d614fa7b4bf1e5": "Запуски воркфлоу",
+  "02cbc981e5ce67aa": "Antigravity usage",
+  "10979ab50c0160d1": "{name} usage",
+  "ebfb662299ccce09": "Run /usage again",
+  "12daf0cd41c6dc15": "This connection does not have permission to operate terminals.",
+  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
+  "50d12183ef364ccb": "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (/usage) in a terminal to check your current quotas.",
+  "bda2f3c7d7f5f22c": "Check usage"
 }

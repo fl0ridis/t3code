@@ -327,7 +327,21 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 />
               ) : null}
 
-              {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
+              {visible.usage ? (
+                <ThreadDetailsUsage
+                  {...props.usage}
+                  environmentId={props.environmentId}
+                  environmentLabel={
+                    props.availableEnvironments.find(
+                      (environment) => environment.environmentId === props.environmentId,
+                    )?.label ??
+                    serverConfig?.environment.label ??
+                    String(props.environmentId)
+                  }
+                  cwd={props.gitCwd ?? serverConfig?.cwd}
+                  platformOs={serverConfig?.environment.platform.os}
+                />
+              ) : null}
 
               {visible.context && props.usage.contextWindow ? (
                 <ThreadDetailsContext usage={props.usage.contextWindow} />

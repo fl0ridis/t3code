@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId } from "@t3tools/contracts";
+import { AuthTerminalOperateScope, EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  type AntigravityUsageTarget,
+  collectAntigravityUsageTargets,
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
@@ -33,6 +35,7 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
+import { useEnvironmentScope } from "../../state/session";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -466,6 +469,54 @@ function PoolWindowCard({
   );
 }
 
+function AntigravityUsageCard({ target }: { readonly target: AntigravityUsageTarget }) {
+  const navigation = useNavigation();
+  const gt = useGT();
+  const canOperateTerminal = useEnvironmentScope(target.environmentId, AuthTerminalOperateScope);
+  const canCheckUsage = canOperateTerminal && target.cwd !== undefined;
+
+  return (
+    <View className="gap-3 rounded-xl border border-border-subtle p-4">
+      <View className="flex-row items-center gap-2">
+        <ProviderIcon provider={ProviderDriverKind.make("antigravity")} size={18} />
+        <Text className="flex-1 text-base font-t3-medium text-foreground">
+          {target.displayName}
+        </Text>
+      </View>
+      <Text className="text-xs text-foreground-muted">{target.environmentLabel}</Text>
+      <Text className="text-sm text-foreground-muted">
+        <T>
+          Antigravity limits aren&apos;t exposed over ACP yet. Run the official Antigravity CLI
+          (/usage) in a terminal to check your current quotas.
+        </T>
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt("Check Antigravity usage in terminal")}
+        disabled={!canCheckUsage}
+        className="min-h-11 flex-row items-center gap-2 disabled:opacity-50"
+        onPress={() => {
+          if (!target.cwd) return;
+          navigation.navigate("SettingsAntigravityUsageTerminal", {
+            environmentId: target.environmentId,
+            environmentLabel: target.environmentLabel,
+            cwd: target.cwd,
+            platformOs: target.platformOs,
+            instanceId: target.instanceId,
+            displayName: target.displayName,
+            supportsPrintUsage: target.supportsPrintUsage,
+          });
+        }}
+      >
+        <SymbolView name="terminal" size={16} tintColorClassName="accent-primary" />
+        <Text className="text-sm font-t3-medium text-primary">
+          <T>Check usage</T>
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export function UsageLimitsSection({
   now,
   failedLabels,
@@ -487,6 +538,7 @@ export function UsageLimitsSection({
   const m = useMessages();
   const notices = collectLimitNotices(selected, m);
   const externalLinks = collectExternalUsageLinks(selected, m);
+  const antigravityTargets = collectAntigravityUsageTargets(selected);
   const colors = useProviderColors();
   const gt = useGT();
   return (
@@ -495,7 +547,8 @@ export function UsageLimitsSection({
       notices.length === 0 &&
       failedLabels.length === 0 &&
       externalLinks.length === 0 &&
-      quotaSources.length === 0 ? (
+      quotaSources.length === 0 &&
+      antigravityTargets.length === 0 ? (
         <Text className="py-12 text-center text-base text-foreground-muted">
           {selected.size === 0
             ? gt("Select an environment to see limits.")
@@ -576,6 +629,9 @@ export function UsageLimitsSection({
             </Text>
           </Pressable>
         </View>
+      ))}
+      {antigravityTargets.map((target) => (
+        <AntigravityUsageCard key={target.key} target={target} />
       ))}
       {notices.length > 0 || failedLabels.length > 0 ? (
         <View

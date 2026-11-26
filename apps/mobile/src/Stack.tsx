@@ -137,6 +137,7 @@ import {
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
+import { AntigravityUsageTerminalScreen } from "./features/usage/AntigravityUsageTerminalScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
@@ -202,6 +203,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
   SettingsUsageAccount: msg("Account"),
+  SettingsAntigravityUsageTerminal: msg("Antigravity usage"),
   SettingsOpenSourceLicenses: msg("Open source licenses"),
   SettingsOpenSourceLicense: msg("License notice"),
   SettingsUsage: msg("Usage"),
@@ -413,6 +415,10 @@ const SETTINGS_SCREENS = {
   SettingsUsageAccount: createNativeStackScreen({
     screen: UsageLimitAccountScreen,
     options: settingsPage(),
+  }),
+  SettingsAntigravityUsageTerminal: createNativeStackScreen({
+    screen: AntigravityUsageTerminalScreen,
+    options: pageRoute({ header: "solid" }),
   }),
   SettingsOpenSourceLicenses: createNativeStackScreen({
     screen: SettingsOpenSourceLicensesRouteScreen,

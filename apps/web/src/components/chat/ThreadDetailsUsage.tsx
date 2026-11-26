@@ -1,11 +1,15 @@
-import type {
-  ProviderInstanceId,
-  ServerProvider,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
-  UsageLimitSourceSnapshots,
+import {
+  AuthTerminalOperateScope,
+  type EnvironmentId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
+  type AntigravityUsageTarget,
+  collectAntigravityUsageTargets,
   type LimitPace,
   type LimitPoolWindow,
   paceOf,
@@ -14,14 +18,16 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
-import { msg, useGT, useLocale, useMessages } from "gt-react";
-import type { ReactNode } from "react";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+import { TerminalSquareIcon } from "lucide-react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
+import { useEnvironmentScope } from "../../state/session";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
@@ -32,6 +38,10 @@ import {
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
 } from "./ThreadDetailsUsage.logic";
+
+const AntigravityUsageTerminalDialog = lazy(
+  () => import("../usage/AntigravityUsageTerminalDialog"),
+);
 
 const PACE_LABEL: Record<LimitPace, string> = {
   ahead: msg("Ahead of pace"),
@@ -61,13 +71,46 @@ export function ThreadDetailsUsage({
   model,
   providers,
   sources,
-}: Omit<ThreadDetailsUsageInput, "contextWindow">) {
+  environmentId,
+  environmentLabel,
+  cwd,
+  platformOs,
+}: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly environmentLabel?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly platformOs?: string | undefined;
+}) {
   const gt = useGT();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
+  const [terminalTarget, setTerminalTarget] = useState<AntigravityUsageTarget | null>(null);
+  const canOperateTerminal = useEnvironmentScope(environmentId ?? null, AuthTerminalOperateScope);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
-  if (!resolved && quotas.length === 0) return null;
+  const antigravityTarget =
+    !resolved && quotas.length === 0 && environmentId !== undefined && providerInstanceId !== null
+      ? (collectAntigravityUsageTargets(
+          new Map([
+            [
+              environmentId,
+              {
+                entry: { target: { label: environmentLabel ?? String(environmentId) } },
+                serverConfig: {
+                  cwd,
+                  ...(platformOs !== undefined
+                    ? { environment: { platform: { os: platformOs } } }
+                    : {}),
+                  providers: providers.filter(
+                    (provider) => provider.instanceId === providerInstanceId,
+                  ),
+                },
+              },
+            ],
+          ]),
+        )[0] ?? null)
+      : null;
+  if (!resolved && quotas.length === 0 && !antigravityTarget) return null;
 
   return (
     <ThreadDetailsSection
@@ -85,8 +128,62 @@ export function ThreadDetailsUsage({
         {quotas.map(({ key, accountLabel, window }) => (
           <LimitRow key={key} window={window} now={now} accountLabel={accountLabel} />
         ))}
+        {antigravityTarget ? (
+          <AntigravityCheckRow
+            disabled={!canOperateTerminal || antigravityTarget.cwd === undefined}
+            onClick={() => setTerminalTarget(antigravityTarget)}
+          />
+        ) : null}
       </div>
+      {terminalTarget ? (
+        <Suspense fallback={null}>
+          <AntigravityUsageTerminalDialog
+            target={terminalTarget}
+            onOpenChange={(open) => {
+              if (!open) setTerminalTarget(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
     </ThreadDetailsSection>
+  );
+}
+
+function AntigravityCheckRow({
+  disabled,
+  onClick,
+}: {
+  readonly disabled: boolean;
+  readonly onClick: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onClick}
+            aria-label={gt("Check Antigravity usage in terminal")}
+            className="group col-span-3 grid h-6 cursor-pointer grid-cols-subgrid items-center rounded-lg px-2.5 text-start outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.08] dark:active:bg-white/[0.12]"
+          />
+        }
+      >
+        <span className="max-w-28 truncate text-muted-foreground group-hover:text-foreground">
+          {gt("Limits", { $context: "usage limits row label" })}
+        </span>
+        <span className="col-span-2 inline-flex items-center justify-end gap-1 font-medium text-foreground/80 group-hover:text-foreground">
+          <TerminalSquareIcon className="size-3 shrink-0" aria-hidden="true" />
+          <T>Check usage</T>
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup side="left" sideOffset={16}>
+        <span className="text-foreground">
+          <T>Run the official Antigravity CLI (/usage) in a terminal.</T>
+        </span>
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 

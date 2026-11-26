@@ -13069,5 +13069,7 @@
     },
     ") in a terminal to check your current quotas."
   ],
-  "bda2f3c7d7f5f22c": "Check usage"
+  "bda2f3c7d7f5f22c": "Check usage",
+  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
+  "7c2c6f0fcd78c728": "Run the official Antigravity CLI (/usage) in a terminal."
 }

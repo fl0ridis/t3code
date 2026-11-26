@@ -38,7 +38,7 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
   - **Cursor**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
   - **Grok**: Reports billing-period quotas for `grok login` (not `XAI_API_KEY`).
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
-  - **Antigravity**: Quotas are not exposed over ACP yet; click **Check usage** in **Usage → Limits** to run the official Antigravity CLI (`/usage`) on demand in an interactive terminal.
+  - **Antigravity**: Quotas are not exposed over ACP yet; click **Check usage** in **Usage → Limits** (desktop, web, or mobile) or in the **Thread details** sidebar (when **Usage limits** is enabled) to run the official Antigravity CLI (`/usage`) on demand in an interactive terminal.
   - Pure API-key accounts generally do not report subscription limits.
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
