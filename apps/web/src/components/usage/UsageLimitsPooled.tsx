@@ -1,5 +1,8 @@
+import { AuthTerminalOperateScope, ProviderDriverKind } from "@t3tools/contracts";
 import {
+  type AntigravityUsageTarget,
   CHATGPT_USAGE_URL,
+  collectAntigravityUsageTargets,
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
@@ -15,12 +18,14 @@ import {
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { AlertTriangleIcon, ExternalLinkIcon, TicketIcon } from "lucide-react";
+import { AlertTriangleIcon, ExternalLinkIcon, TerminalSquareIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
+  lazy,
   type ReactNode,
   type RefObject,
+  Suspense,
   use,
   useLayoutEffect,
   useRef,
@@ -30,6 +35,7 @@ import {
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { useEnvironmentScope } from "../../state/session";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { providerClients } from "../settings/providerDriverMeta";
@@ -679,6 +685,65 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   );
 }
 
+const AntigravityUsageTerminalDialog = lazy(() => import("./AntigravityUsageTerminalDialog"));
+
+function AntigravityUsageCard({
+  target,
+  onOpenTerminal,
+}: {
+  readonly target: AntigravityUsageTarget;
+  readonly onOpenTerminal: (target: AntigravityUsageTarget) => void;
+}) {
+  const gt = useGT();
+  const canOperateTerminal = useEnvironmentScope(target.environmentId, AuthTerminalOperateScope);
+  const canCheckUsage = canOperateTerminal && target.cwd !== undefined;
+
+  return (
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <ProviderInstanceIcon
+          driverKind={ProviderDriverKind.make("antigravity")}
+          displayName={target.displayName}
+          accentColor={target.accentColor}
+          showBadge={Boolean(target.displayName)}
+          className="size-5 shrink-0"
+          iconClassName="size-4 text-foreground/80"
+        />
+        <div className="min-w-0 space-y-1">
+          <h2 className="text-sm font-medium">{target.displayName}</h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            <span>{target.environmentLabel}</span>
+            {target.email ? (
+              <RedactedSensitiveText
+                value={target.email}
+                ariaLabel={gt("Toggle account email visibility")}
+                revealTooltip={gt("Click to reveal email")}
+                hideTooltip={gt("Click to hide email")}
+                className="w-fit"
+              />
+            ) : null}
+          </div>
+          <p className="max-w-xl text-xs text-muted-foreground">
+            <T>
+              Antigravity limits aren&apos;t exposed over ACP yet. Run the official Antigravity CLI
+              (<code>/usage</code>) in a terminal to check your current quotas.
+            </T>
+          </p>
+        </div>
+      </div>
+      <Button
+        variant="ghost-muted"
+        size="xs"
+        disabled={!canCheckUsage}
+        onClick={() => onOpenTerminal(target)}
+      >
+        <TerminalSquareIcon className="size-3.5" aria-hidden="true" />
+        <T>Check usage</T>
+      </Button>
+    </section>
+  );
+}
+
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -690,16 +755,20 @@ export function UsageLimitsPooled({
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
+  const [activeAntigravityTarget, setActiveAntigravityTarget] =
+    useState<AntigravityUsageTarget | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
+  const antigravityTargets = collectAntigravityUsageTargets(presentations);
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&
       notices.length === 0 &&
       externalLinks.length === 0 &&
-      quotaSources.length === 0 ? (
+      quotaSources.length === 0 &&
+      antigravityTargets.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           <T>No provider on the selected environments reports subscription limits.</T>
         </p>
@@ -782,7 +851,24 @@ export function UsageLimitsPooled({
           </Button>
         </section>
       ))}
+      {antigravityTargets.map((target) => (
+        <AntigravityUsageCard
+          key={target.key}
+          target={target}
+          onOpenTerminal={setActiveAntigravityTarget}
+        />
+      ))}
       <LimitNotices notices={notices} />
+      {activeAntigravityTarget ? (
+        <Suspense fallback={null}>
+          <AntigravityUsageTerminalDialog
+            target={activeAntigravityTarget}
+            onOpenChange={(open) => {
+              if (!open) setActiveAntigravityTarget(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

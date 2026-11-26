@@ -3183,6 +3183,63 @@ it.layer(
     ),
   );
 
+  it.effect("prepares Antigravity profile and managed CLI environment for provider terminals", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-term-env-" });
+      const stateDir = path.join(root, "state");
+      const baseDir = path.join(root, "base");
+      const releaseId = "a".repeat(64);
+      const managedDir = path.join(baseDir, "tools", "antigravity-acp", "linux-x64");
+      const versionDir = path.join(managedDir, "versions", releaseId);
+      const executablePath = path.join(versionDir, "antigravity");
+      yield* fs.makeDirectory(versionDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(managedDir, "active.json"),
+        JSON.stringify({ releaseId }),
+      );
+      yield* fs.writeFileString(
+        path.join(versionDir, ".install-complete.json"),
+        JSON.stringify({ executable: { name: "antigravity" } }),
+      );
+      yield* fs.writeFileString(executablePath, "#!/bin/sh\n");
+
+      const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
+        deriveProviderInstanceConfigMap,
+        serverSettings,
+        path,
+        rawProviderInstanceId: "antigravity_main",
+        env: undefined,
+        stateDir,
+        baseDir,
+        fileSystem: fs,
+        platform: "linux",
+        architecture: "x64",
+        homeDirectory: root,
+      });
+
+      expect(environment.GEMINI_HOME).toContain(path.join(stateDir, "providers", "antigravity"));
+      expect(environment.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+      expect(environment.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+      expect(environment.SSH_CONNECTION).toBeTruthy();
+      expect(environment.T3CODE_ANTIGRAVITY_CLI).toBe(executablePath);
+      expect(environment.PATH?.startsWith(versionDir)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity_main")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              config: { authMethod: "oauth-personal" },
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
   it.effect("restarts a running terminal when the resolved provider environment changes", () =>
     Effect.gen(function* () {
       const providerInstanceId = ProviderInstanceId.make("codex_work");

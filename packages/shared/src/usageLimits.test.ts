@@ -11,6 +11,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   type LimitAccount,
+  antigravityUsageTerminalCommand,
+  collectAntigravityUsageTargets,
   displayLimitWindows,
   cursorUsageWindowDetails,
   collectProviderUsageLimits,
@@ -2032,5 +2034,89 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("Antigravity on-demand usage terminal helpers", () => {
+  it("collects only enabled, installed, authenticated Antigravity providers and gates print mode on >= 1.1.11", () => {
+    const baseAntigravity = provider({
+      instanceId: ProviderInstanceId.make("antigravity_main"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity Work",
+      version: "1.5.1",
+      auth: { status: "authenticated", email: "dev@example.com" },
+    });
+    const oldAntigravity = {
+      ...baseAntigravity,
+      instanceId: ProviderInstanceId.make("antigravity_old"),
+      displayName: "Antigravity Legacy",
+      version: "1.1.10",
+    };
+    const signedOut = {
+      ...baseAntigravity,
+      instanceId: ProviderInstanceId.make("antigravity_out"),
+      auth: { status: "unauthenticated" as const },
+    };
+    const codex = provider({ instanceId: ProviderInstanceId.make("codex") });
+
+    const targets = collectAntigravityUsageTargets(
+      new Map([
+        [
+          EnvironmentId.make("desk"),
+          {
+            entry: { target: { label: "Desk" } },
+            serverConfig: {
+              cwd: "/repo",
+              environment: { platform: { os: "win32" } },
+              providers: [baseAntigravity, oldAntigravity, signedOut, codex],
+            },
+          },
+        ],
+      ]),
+    );
+
+    expect(targets).toEqual([
+      {
+        key: "desk:antigravity_main",
+        environmentId: EnvironmentId.make("desk"),
+        environmentLabel: "Desk",
+        cwd: "/repo",
+        platformOs: "win32",
+        instanceId: ProviderInstanceId.make("antigravity_main"),
+        displayName: "Antigravity Work",
+        email: "dev@example.com",
+        accentColor: undefined,
+        version: "1.5.1",
+        supportsPrintUsage: true,
+      },
+      {
+        key: "desk:antigravity_old",
+        environmentId: EnvironmentId.make("desk"),
+        environmentLabel: "Desk",
+        cwd: "/repo",
+        platformOs: "win32",
+        instanceId: ProviderInstanceId.make("antigravity_old"),
+        displayName: "Antigravity Legacy",
+        email: "dev@example.com",
+        accentColor: undefined,
+        version: "1.1.10",
+        supportsPrintUsage: false,
+      },
+    ]);
+  });
+
+  it("formats cross-shell commands and avoids -p /usage on older CLI versions", () => {
+    expect(antigravityUsageTerminalCommand({ platformOs: "win32", supportsPrintUsage: true })).toBe(
+      'agy -p "/usage"',
+    );
+    expect(
+      antigravityUsageTerminalCommand({ platformOs: "win32", supportsPrintUsage: false }),
+    ).toBe("agy");
+    expect(
+      antigravityUsageTerminalCommand({ platformOs: "darwin", supportsPrintUsage: true }),
+    ).toBe('command -v antigravity >/dev/null 2>&1 && antigravity -p "/usage" || agy -p "/usage"');
+    expect(
+      antigravityUsageTerminalCommand({ platformOs: "linux", supportsPrintUsage: false }),
+    ).toBe("command -v antigravity >/dev/null 2>&1 && antigravity || agy");
   });
 });

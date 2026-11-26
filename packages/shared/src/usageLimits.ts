@@ -21,6 +21,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import { compareSemverVersions, parseSemver } from "./semver.ts";
 
 const MINUTE = 60_000;
 
@@ -164,11 +165,93 @@ export type LimitPresentations = ReadonlyMap<
   {
     readonly entry: { readonly target: { readonly label: string } };
     readonly serverConfig: {
+      readonly cwd?: string | undefined;
+      readonly environment?: { readonly platform: { readonly os: string } } | undefined;
       readonly providers: readonly ServerProvider[];
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
   }
 >;
+
+/** Versions before 1.1.11 treat `agy -p "/usage"` as a billed LLM turn rather than a read-only slash command. */
+const ANTIGRAVITY_PRINT_USAGE_MIN_VERSION = "1.1.11";
+export const ANTIGRAVITY_CLI_ENV_VAR = "T3CODE_ANTIGRAVITY_CLI";
+
+function antigravitySupportsPrintUsage(version: string | null | undefined): boolean {
+  if (!version) return false;
+  return (
+    parseSemver(version) !== null &&
+    compareSemverVersions(version, ANTIGRAVITY_PRINT_USAGE_MIN_VERSION) >= 0
+  );
+}
+
+export interface AntigravityUsageTarget {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly cwd: string | undefined;
+  readonly platformOs: string | undefined;
+  readonly instanceId: ProviderInstanceId;
+  readonly displayName: string;
+  readonly email: string | undefined;
+  readonly accentColor: string | undefined;
+  readonly version: string | null;
+  readonly supportsPrintUsage: boolean;
+}
+
+export function collectAntigravityUsageTargets(
+  presentations: LimitPresentations,
+): readonly AntigravityUsageTarget[] {
+  const targets: AntigravityUsageTarget[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    const config = presentation.serverConfig;
+    if (!config) continue;
+    for (const provider of config.providers) {
+      if (
+        provider.driver !== "antigravity" ||
+        !provider.enabled ||
+        !provider.installed ||
+        !isProviderAvailable(provider) ||
+        provider.auth.status !== "authenticated"
+      ) {
+        continue;
+      }
+      const version = provider.version?.trim() || null;
+      targets.push({
+        key: `${environmentId}:${provider.instanceId}`,
+        environmentId,
+        environmentLabel: presentation.entry.target.label,
+        cwd: config.cwd,
+        platformOs: config.environment?.platform.os,
+        instanceId: provider.instanceId,
+        displayName:
+          provider.displayName?.trim() || PROVIDER_DISPLAY_NAMES[provider.driver] || "Antigravity",
+        email: provider.auth.email,
+        accentColor: provider.accentColor,
+        version,
+        supportsPrintUsage: antigravitySupportsPrintUsage(version),
+      });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Shell command that invokes the official Antigravity CLI to inspect usage on demand.
+ * The server prepends the instance's resolved Antigravity CLI directory to `PATH`.
+ * Never passes `--disable-slash-commands`, and falls back to the interactive CLI when the version
+ * cannot be confirmed >= 1.1.11 so older builds never spend a turn.
+ */
+export function antigravityUsageTerminalCommand(input: {
+  readonly platformOs?: string | undefined;
+  readonly supportsPrintUsage: boolean;
+}): string {
+  const args = input.supportsPrintUsage ? ' -p "/usage"' : "";
+  if (input.platformOs === "win32") {
+    return `agy${args}`;
+  }
+  return `command -v antigravity >/dev/null 2>&1 && antigravity${args} || agy${args}`;
+}
 
 export function collectExternalUsageLinks(
   presentations: LimitPresentations,

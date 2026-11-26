@@ -103,3 +103,45 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+describe("UsageLimitsPooled Antigravity CLI usage card", () => {
+  it("shows a manual terminal check action for authenticated Antigravity instances", async () => {
+    const antigravity: ServerProvider = {
+      instanceId: ProviderInstanceId.make("antigravity_work"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity Work",
+      enabled: true,
+      installed: true,
+      version: "1.5.1",
+      status: "ready",
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            cwd: "/workspace",
+            providers: [antigravity],
+          },
+        },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Antigravity Work")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Check usage" })).toBeVisible();
+    await expect
+      .element(
+        screen.getByText("No provider on the selected environments reports subscription limits."),
+      )
+      .not.toBeInTheDocument();
+  });
+});

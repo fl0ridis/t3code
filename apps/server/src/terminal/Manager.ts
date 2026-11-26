@@ -40,10 +40,13 @@ import {
   type TerminalSessionStatus,
   type TerminalSummary,
   type TerminalWriteInput,
+  AntigravitySettings,
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
+  settingsSecretLiteral,
 } from "@t3tools/contracts";
+import { ANTIGRAVITY_CLI_ENV_VAR } from "@t3tools/shared/usageLimits";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -82,7 +85,7 @@ import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
-import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomePath, expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
@@ -145,8 +148,21 @@ const TERMINAL_ENV_BLOCKLIST = new Set([
 ]);
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const MAX_TERMINAL_LABEL_LENGTH = 128;
+const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+const decodeAntigravityActiveRelease = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ releaseId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)) }),
+  ),
+);
+const decodeAntigravityInstalledRelease = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      executable: Schema.Struct({ name: Schema.String }),
+    }),
+  ),
+);
 
 class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
   "TerminalSubprocessCheckError",
@@ -1826,6 +1842,67 @@ interface TerminalManagerOptions {
   >;
 }
 
+const resolveAntigravityTerminalCliPath = Effect.fn("terminal.resolveAntigravityTerminalCliPath")(
+  function* (input: {
+    readonly binaryPath: string;
+    readonly baseDir: string | undefined;
+    readonly fileSystem: FileSystem.FileSystem | undefined;
+    readonly path: Path.Path;
+    readonly platform: NodeJS.Platform | undefined;
+    readonly architecture: string | undefined;
+    readonly homeDirectory: string | undefined;
+  }): Effect.fn.Return<string | undefined> {
+    const trimmedBinaryPath = input.binaryPath.trim();
+    if (trimmedBinaryPath.length > 0) {
+      return input.homeDirectory !== undefined
+        ? expandHomePath(trimmedBinaryPath, input.homeDirectory)
+        : trimmedBinaryPath;
+    }
+    if (
+      input.baseDir === undefined ||
+      input.fileSystem === undefined ||
+      input.platform === undefined ||
+      input.architecture === undefined
+    ) {
+      return undefined;
+    }
+    const managedDir = input.path.join(
+      input.baseDir,
+      "tools",
+      "antigravity-acp",
+      `${input.platform}-${input.architecture}`,
+    );
+    const activeContents = yield* input.fileSystem
+      .readFileString(input.path.join(managedDir, "active.json"))
+      .pipe(Effect.orElseSucceed((): string | undefined => undefined));
+    const active =
+      activeContents !== undefined ? decodeAntigravityActiveRelease(activeContents) : Option.none();
+    if (Option.isNone(active)) return undefined;
+    const versionDir = input.path.join(managedDir, "versions", active.value.releaseId);
+    const installedContents = yield* input.fileSystem
+      .readFileString(input.path.join(versionDir, ".install-complete.json"))
+      .pipe(Effect.orElseSucceed((): string | undefined => undefined));
+    const installed =
+      installedContents !== undefined
+        ? decodeAntigravityInstalledRelease(installedContents)
+        : Option.none();
+    if (Option.isNone(installed)) return undefined;
+    const executableName = installed.value.executable.name.trim();
+    if (
+      executableName.length === 0 ||
+      executableName.includes("/") ||
+      executableName.includes("\\")
+    ) {
+      return undefined;
+    }
+    const candidate = input.path.join(versionDir, executableName);
+    const exists = yield* input.fileSystem
+      .exists(candidate)
+      .pipe(Effect.orElseSucceed(() => false));
+    return exists ? candidate : undefined;
+  },
+);
+
 export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   "terminal.resolveProviderInstanceTerminalEnvironment",
 )(function* (input: {
@@ -1834,6 +1911,13 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   readonly path: Path.Path;
   readonly rawProviderInstanceId: string;
   readonly env: Record<string, string> | undefined;
+  readonly stateDir?: string | undefined;
+  readonly baseDir?: string | undefined;
+  readonly baseEnv?: NodeJS.ProcessEnv | undefined;
+  readonly fileSystem?: FileSystem.FileSystem | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly architecture?: string | undefined;
+  readonly homeDirectory?: string | undefined;
 }) {
   const providerInstanceId = ProviderInstanceId.make(input.rawProviderInstanceId);
   const settings = yield* input.serverSettings.getSettings.pipe(
@@ -1861,6 +1945,61 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
         Effect.provideService(Path.Path, input.path),
       );
     }
+  } else if (instance.driver === "antigravity") {
+    const config = decodeAntigravitySettings(instance.config ?? {});
+    if (Option.isSome(config)) {
+      const antigravityConfig = config.value;
+      const apiKey = settingsSecretLiteral(antigravityConfig.apiKey);
+      const credential =
+        antigravityConfig.authMethod === "gemini-api-key" && apiKey
+          ? { GEMINI_API_KEY: apiKey }
+          : antigravityConfig.authMethod === "agent-platform" && apiKey
+            ? { GOOGLE_API_KEY: apiKey }
+            : {};
+      const profileKey = NodeCrypto.createHash("sha256").update(providerInstanceId).digest("hex");
+      const geminiHome =
+        input.stateDir !== undefined
+          ? input.path.join(input.stateDir, "providers", "antigravity", profileKey)
+          : undefined;
+      const cliPath = yield* resolveAntigravityTerminalCliPath({
+        binaryPath: antigravityConfig.binaryPath,
+        baseDir: input.baseDir,
+        fileSystem: input.fileSystem,
+        path: input.path,
+        platform: input.platform,
+        architecture: input.architecture,
+        homeDirectory: input.homeDirectory,
+      });
+      const cliDir = cliPath !== undefined ? input.path.dirname(cliPath) : undefined;
+      const effectivePlatform = input.platform ?? "linux";
+      const hostEnv = input.baseEnv ?? {};
+      const pathKey =
+        effectivePlatform === "win32"
+          ? (Object.keys(resolved).find((candidate) => candidate.toLowerCase() === "path") ??
+            Object.keys(hostEnv).find((candidate) => candidate.toLowerCase() === "path") ??
+            "PATH")
+          : "PATH";
+      const existingPath = resolved[pathKey] ?? hostEnv[pathKey];
+      const mergedPath =
+        cliDir !== undefined
+          ? mergePathEntries(cliDir, existingPath, effectivePlatform)
+          : undefined;
+      resolved = {
+        ...resolved,
+        ...credential,
+        ...(geminiHome !== undefined ? { GEMINI_HOME: geminiHome } : {}),
+        ...(antigravityConfig.authMethod === "oauth-personal"
+          ? {
+              SSH_CONNECTION:
+                resolved.SSH_CONNECTION || hostEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+            }
+          : {}),
+        AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        ...(cliPath !== undefined ? { [ANTIGRAVITY_CLI_ENV_VAR]: cliPath } : {}),
+        ...(mergedPath !== undefined ? { [pathKey]: mergedPath } : {}),
+      };
+    }
   }
 
   return Object.fromEntries(
@@ -1872,12 +2011,18 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
 export const make = Effect.fn("TerminalManager.make")(function* (
   deriveConfigMap: typeof deriveProviderInstanceConfigMap,
 ) {
-  const { terminalLogsDir, providerStatusCacheDir, baseDir } = yield* ServerConfig.ServerConfig;
+  const { terminalLogsDir, providerStatusCacheDir, baseDir, stateDir } =
+    yield* ServerConfig.ServerConfig;
   const ptyAdapter = yield* PtyAdapter.PtyAdapter;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const baseEnv = yield* HostProcess.Environment;
   const resolveProviderInstanceEnvironment = Effect.fn(
     "terminal.resolveProviderInstanceEnvironment",
   )((rawProviderInstanceId: string, env: Record<string, string> | undefined) =>
@@ -1887,6 +2032,13 @@ export const make = Effect.fn("TerminalManager.make")(function* (
       path,
       rawProviderInstanceId,
       env,
+      stateDir,
+      baseDir,
+      baseEnv,
+      fileSystem,
+      platform,
+      architecture,
+      homeDirectory,
     }),
   );
   return yield* makeWithOptions({
