@@ -5685,11 +5685,11 @@
   "3ee30a50b70fffab": "{by}에서 철회했습니다: {reason}",
   "201490988858b511": "{by}에서 철회함",
   "46d614fa7b4bf1e5": "워크플로 실행",
-  "02cbc981e5ce67aa": "Antigravity usage",
-  "10979ab50c0160d1": "{name} usage",
-  "ebfb662299ccce09": "Run /usage again",
-  "12daf0cd41c6dc15": "This connection does not have permission to operate terminals.",
-  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
-  "50d12183ef364ccb": "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (/usage) in a terminal to check your current quotas.",
-  "bda2f3c7d7f5f22c": "Check usage"
+  "02cbc981e5ce67aa": "Antigravity 사용량",
+  "10979ab50c0160d1": "{name} 사용량",
+  "ebfb662299ccce09": "/usage 다시 실행",
+  "12daf0cd41c6dc15": "이 연결에는 터미널을 조작할 권한이 없습니다.",
+  "ba94e0df2b92c959": "터미널에서 Antigravity 사용량 확인",
+  "50d12183ef364ccb": "Antigravity 사용량 한도는 아직 ACP로 제공되지 않습니다. 현재 할당량을 확인하려면 터미널에서 공식 Antigravity CLI(/usage)를 실행하세요.",
+  "bda2f3c7d7f5f22c": "사용량 확인"
 }

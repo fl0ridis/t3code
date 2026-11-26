@@ -13016,26 +13016,25 @@
     },
     " mais em Itens vinculados"
   ],
-  "b3ec77396e0f41e7": "Could not open the link.",
-  "fa647a278ff95a07": "Could not load the terminal.",
-  "155ddbce4881db9d": "Antigravity usage terminal",
+  "b3ec77396e0f41e7": "Não foi possível abrir o link.",
+  "fa647a278ff95a07": "Não foi possível carregar o terminal.",
+  "155ddbce4881db9d": "Terminal de uso do Antigravity",
   "78ba9b2c62126580": [
+    "Uso de ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
-    },
-    " usage"
+    }
   ],
   "4f22b5b8968b32a5": [
-    "Running the official Antigravity CLI (",
+    "Executando a CLI oficial do Antigravity (",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") on",
-    " ",
+    ") em ",
     {
       "i": 2,
       "k": "_gt_value_2",
@@ -13044,32 +13043,31 @@
     "."
   ],
   "35635adda06d717a": [
-    "Opened the official Antigravity CLI on ",
+    "CLI oficial do Antigravity aberta em ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ". Run",
-    " ",
+    ". Execute ",
     {
       "t": "code",
       "i": 2,
       "c": "/usage"
     },
-    " inside the CLI to view your current quotas."
+    " na CLI para ver suas cotas atuais."
   ],
-  "b2c3f45031687fed": "Run /usage again",
+  "b2c3f45031687fed": "Executar /usage novamente",
   "33e8817e4a308d7d": [
-    "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (",
+    "Os limites do Antigravity ainda não são expostos via ACP. Execute a CLI oficial do Antigravity (",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") in a terminal to check your current quotas."
+    ") em um terminal para verificar suas cotas atuais."
   ],
-  "bda2f3c7d7f5f22c": "Check usage",
-  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
-  "7c2c6f0fcd78c728": "Run the official Antigravity CLI (/usage) in a terminal."
+  "bda2f3c7d7f5f22c": "Verificar uso",
+  "ba94e0df2b92c959": "Verificar uso do Antigravity no terminal",
+  "7c2c6f0fcd78c728": "Execute a CLI oficial do Antigravity (/usage) em um terminal."
 }

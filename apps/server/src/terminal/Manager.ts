@@ -46,7 +46,6 @@ import {
   ProviderInstanceId,
   settingsSecretLiteral,
 } from "@t3tools/contracts";
-import { ANTIGRAVITY_CLI_ENV_VAR } from "@t3tools/shared/usageLimits";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -1970,7 +1969,10 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
         architecture: input.architecture,
         homeDirectory: input.homeDirectory,
       });
-      const cliDir = cliPath !== undefined ? input.path.dirname(cliPath) : undefined;
+      const cliDir =
+        cliPath !== undefined && input.path.isAbsolute(cliPath)
+          ? input.path.dirname(cliPath)
+          : undefined;
       const effectivePlatform = input.platform ?? "linux";
       const hostEnv = input.baseEnv ?? {};
       const pathKey =
@@ -1996,7 +1998,6 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
           : {}),
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-        ...(cliPath !== undefined ? { [ANTIGRAVITY_CLI_ENV_VAR]: cliPath } : {}),
         ...(mergedPath !== undefined ? { [pathKey]: mergedPath } : {}),
       };
     }

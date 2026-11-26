@@ -49,11 +49,9 @@ function createUsageTerminalId(): string {
 function AntigravityUsageTerminalBody({
   target,
   cwd,
-  onClose,
 }: {
   readonly target: AntigravityUsageTarget;
   readonly cwd: string;
-  readonly onClose: () => void;
 }) {
   const gt = useGT();
   const [terminalId] = useState(createUsageTerminalId);
@@ -295,7 +293,7 @@ function AntigravityUsageTerminalBody({
             <T>Run /usage again</T>
           </Button>
         ) : null}
-        <DialogClose render={<Button size="sm" onClick={onClose} />}>
+        <DialogClose render={<Button size="sm" />}>
           <T>Close</T>
         </DialogClose>
       </DialogFooter>
@@ -315,12 +313,7 @@ export default function AntigravityUsageTerminalDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-3xl">
         {target !== null && target.cwd !== undefined ? (
-          <AntigravityUsageTerminalBody
-            key={target.key}
-            target={target}
-            cwd={target.cwd}
-            onClose={() => onOpenChange(false)}
-          />
+          <AntigravityUsageTerminalBody key={target.key} target={target} cwd={target.cwd} />
         ) : null}
       </DialogPopup>
     </Dialog>

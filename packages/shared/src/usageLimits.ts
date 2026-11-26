@@ -175,7 +175,6 @@ export type LimitPresentations = ReadonlyMap<
 /** Versions before 1.1.11 treat `agy -p "/usage"` as a billed LLM turn rather than a read-only slash command. */
 const ANTIGRAVITY_PRINT_USAGE_MIN_VERSION = "1.1.11";
 const SAFE_CLI_COMMAND_PATTERN = /^[A-Za-z0-9._-]+$/u;
-export const ANTIGRAVITY_CLI_ENV_VAR = "T3CODE_ANTIGRAVITY_CLI";
 
 function antigravitySupportsPrintUsage(version: string | null | undefined): boolean {
   if (!version) return false;

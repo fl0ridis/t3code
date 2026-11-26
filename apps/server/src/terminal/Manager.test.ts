@@ -3224,7 +3224,6 @@ it.layer(
       expect(environment.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
       expect(environment.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
       expect(environment.SSH_CONNECTION).toBeTruthy();
-      expect(environment.T3CODE_ANTIGRAVITY_CLI).toBe(executablePath);
       expect(environment.PATH?.startsWith(versionDir)).toBe(true);
     }).pipe(
       Effect.provide(
@@ -3233,6 +3232,42 @@ it.layer(
             [ProviderInstanceId.make("antigravity_main")]: {
               driver: ProviderDriverKind.make("antigravity"),
               config: { authMethod: "oauth-personal" },
+            },
+          },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("does not prepend '.' to PATH when Antigravity binaryPath is a bare command", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-bare-bin-" });
+
+      const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
+        deriveProviderInstanceConfigMap,
+        serverSettings,
+        path,
+        rawProviderInstanceId: "antigravity_bare",
+        env: undefined,
+        stateDir: path.join(root, "state"),
+        baseEnv: { PATH: "/usr/bin:/bin" },
+        fileSystem: fs,
+        platform: "linux",
+        architecture: "x64",
+        homeDirectory: root,
+      });
+
+      expect(environment.PATH).toBeUndefined();
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("antigravity_bare")]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              config: { authMethod: "oauth-personal", binaryPath: "agy" },
             },
           },
         }),

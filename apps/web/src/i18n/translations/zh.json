@@ -13030,60 +13030,58 @@
     },
     " 项"
   ],
-  "b3ec77396e0f41e7": "Could not open the link.",
-  "fa647a278ff95a07": "Could not load the terminal.",
-  "155ddbce4881db9d": "Antigravity usage terminal",
+  "b3ec77396e0f41e7": "无法打开链接。",
+  "fa647a278ff95a07": "无法加载终端。",
+  "155ddbce4881db9d": "Antigravity 用量终端",
   "78ba9b2c62126580": [
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " usage"
+    " 用量"
   ],
   "4f22b5b8968b32a5": [
-    "Running the official Antigravity CLI (",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "/usage"
-    },
-    ") on",
-    " ",
+    "正在 ",
     {
       "i": 2,
       "k": "_gt_value_2",
       "v": "v"
     },
-    "."
+    " 上运行官方 Antigravity CLI（",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "/usage"
+    },
+    "）。"
   ],
   "35635adda06d717a": [
-    "Opened the official Antigravity CLI on ",
+    "已在 ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ". Run",
-    " ",
+    " 上打开官方 Antigravity CLI。请在 CLI 中运行 ",
     {
       "t": "code",
       "i": 2,
       "c": "/usage"
     },
-    " inside the CLI to view your current quotas."
+    " 查看当前配额。"
   ],
-  "b2c3f45031687fed": "Run /usage again",
+  "b2c3f45031687fed": "重新运行 /usage",
   "33e8817e4a308d7d": [
-    "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (",
+    "Antigravity 限额暂未通过 ACP 开放。请在终端中运行官方 Antigravity CLI（",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") in a terminal to check your current quotas."
+    "）以查看当前配额。"
   ],
-  "bda2f3c7d7f5f22c": "Check usage",
-  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
-  "7c2c6f0fcd78c728": "Run the official Antigravity CLI (/usage) in a terminal."
+  "bda2f3c7d7f5f22c": "查看用量",
+  "ba94e0df2b92c959": "在终端中查看 Antigravity 用量",
+  "7c2c6f0fcd78c728": "在终端中运行官方 Antigravity CLI（/usage）。"
 }

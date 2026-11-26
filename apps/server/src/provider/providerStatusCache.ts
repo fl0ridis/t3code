@@ -76,12 +76,17 @@ export const hydrateCachedProvider = (input: {
     return input.fallbackProvider;
   }
 
-  const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
+  const {
+    message: _fallbackMessage,
+    cliCommand: _fallbackCliCommand,
+    ...fallbackWithoutMessage
+  } = input.fallbackProvider;
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
     models: mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models),
     installed: input.cachedProvider.installed,
     version: input.cachedProvider.version,
+    ...(input.cachedProvider.cliCommand ? { cliCommand: input.cachedProvider.cliCommand } : {}),
     status: input.cachedProvider.status,
     auth: input.cachedProvider.auth,
     checkedAt: input.cachedProvider.checkedAt,

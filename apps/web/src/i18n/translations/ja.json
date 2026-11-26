@@ -12952,60 +12952,56 @@
     },
     " 件をリンクされた項目で表示"
   ],
-  "b3ec77396e0f41e7": "Could not open the link.",
-  "fa647a278ff95a07": "Could not load the terminal.",
-  "155ddbce4881db9d": "Antigravity usage terminal",
+  "b3ec77396e0f41e7": "リンクを開けませんでした。",
+  "fa647a278ff95a07": "ターミナルを読み込めませんでした。",
+  "155ddbce4881db9d": "Antigravity 使用状況ターミナル",
   "78ba9b2c62126580": [
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " usage"
+    " の使用状況"
   ],
   "4f22b5b8968b32a5": [
-    "Running the official Antigravity CLI (",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "/usage"
-    },
-    ") on",
-    " ",
     {
       "i": 2,
       "k": "_gt_value_2",
       "v": "v"
     },
-    "."
+    " で公式 Antigravity CLI（",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "/usage"
+    },
+    "）を実行しています。"
   ],
   "35635adda06d717a": [
-    "Opened the official Antigravity CLI on ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ". Run",
-    " ",
+    " で公式 Antigravity CLI を開きました。現在のクォータを確認するには CLI 内で ",
     {
       "t": "code",
       "i": 2,
       "c": "/usage"
     },
-    " inside the CLI to view your current quotas."
+    " を実行してください。"
   ],
-  "b2c3f45031687fed": "Run /usage again",
+  "b2c3f45031687fed": "/usage を再実行",
   "33e8817e4a308d7d": [
-    "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (",
+    "Antigravity の使用制限はまだ ACP 経由で公開されていません。現在のクォータを確認するにはターミナルで公式 Antigravity CLI（",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") in a terminal to check your current quotas."
+    "）を実行してください。"
   ],
-  "bda2f3c7d7f5f22c": "Check usage",
-  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
-  "7c2c6f0fcd78c728": "Run the official Antigravity CLI (/usage) in a terminal."
+  "bda2f3c7d7f5f22c": "使用状況を確認",
+  "ba94e0df2b92c959": "ターミナルで Antigravity の使用状況を確認",
+  "7c2c6f0fcd78c728": "ターミナルで公式 Antigravity CLI（/usage）を実行します。"
 }

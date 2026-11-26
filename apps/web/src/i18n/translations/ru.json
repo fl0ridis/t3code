@@ -13015,26 +13015,25 @@
     },
     " в разделе «Привязанные элементы»"
   ],
-  "b3ec77396e0f41e7": "Could not open the link.",
-  "fa647a278ff95a07": "Could not load the terminal.",
-  "155ddbce4881db9d": "Antigravity usage terminal",
+  "b3ec77396e0f41e7": "Не удалось открыть ссылку.",
+  "fa647a278ff95a07": "Не удалось загрузить терминал.",
+  "155ddbce4881db9d": "Терминал использования Antigravity",
   "78ba9b2c62126580": [
+    "Использование ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
-    },
-    " usage"
+    }
   ],
   "4f22b5b8968b32a5": [
-    "Running the official Antigravity CLI (",
+    "Запуск официального CLI Antigravity (",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") on",
-    " ",
+    ") на ",
     {
       "i": 2,
       "k": "_gt_value_2",
@@ -13043,32 +13042,31 @@
     "."
   ],
   "35635adda06d717a": [
-    "Opened the official Antigravity CLI on ",
+    "Официальный CLI Antigravity открыт на ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ". Run",
-    " ",
+    ". Выполните ",
     {
       "t": "code",
       "i": 2,
       "c": "/usage"
     },
-    " inside the CLI to view your current quotas."
+    " в CLI, чтобы посмотреть текущие квоты."
   ],
-  "b2c3f45031687fed": "Run /usage again",
+  "b2c3f45031687fed": "Запустить /usage снова",
   "33e8817e4a308d7d": [
-    "Antigravity limits aren't exposed over ACP yet. Run the official Antigravity CLI (",
+    "Лимиты Antigravity пока не доступны через ACP. Запустите официальный CLI Antigravity (",
     {
       "t": "code",
       "i": 1,
       "c": "/usage"
     },
-    ") in a terminal to check your current quotas."
+    ") в терминале, чтобы проверить текущие квоты."
   ],
-  "bda2f3c7d7f5f22c": "Check usage",
-  "ba94e0df2b92c959": "Check Antigravity usage in terminal",
-  "7c2c6f0fcd78c728": "Run the official Antigravity CLI (/usage) in a terminal."
+  "bda2f3c7d7f5f22c": "Проверить лимиты",
+  "ba94e0df2b92c959": "Проверить использование Antigravity в терминале",
+  "7c2c6f0fcd78c728": "Запустить официальный CLI Antigravity (/usage) в терминале."
 }
