@@ -47,6 +47,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as AntigravityInstallation from "../provider/AntigravityInstallation.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -267,6 +268,10 @@ interface CreateManagerOptions {
   resolveProviderInstanceEnvironment?: Parameters<
     typeof TerminalManager.makeWithOptions
   >[0]["resolveProviderInstanceEnvironment"];
+  resolveAntigravityUsageLaunch?: Parameters<
+    typeof TerminalManager.makeWithOptions
+  >[0]["resolveAntigravityUsageLaunch"];
+  ephemeralDetachGraceMs?: number;
   managedBinaryCacheDir?: string;
   managedBinaryToolsDir?: string;
 }
@@ -321,6 +326,12 @@ const createManager = (
           : {}),
         ...(options.resolveProviderInstanceEnvironment !== undefined
           ? { resolveProviderInstanceEnvironment: options.resolveProviderInstanceEnvironment }
+          : {}),
+        ...(options.resolveAntigravityUsageLaunch !== undefined
+          ? { resolveAntigravityUsageLaunch: options.resolveAntigravityUsageLaunch }
+          : {}),
+        ...(options.ephemeralDetachGraceMs !== undefined
+          ? { ephemeralDetachGraceMs: options.ephemeralDetachGraceMs }
           : {}),
         ...(options.managedBinaryCacheDir === undefined
           ? {}
@@ -3183,96 +3194,328 @@ it.layer(
     ),
   );
 
-  it.effect("prepares Antigravity profile and managed CLI environment for provider terminals", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const serverSettings = yield* ServerSettings.ServerSettingsService;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-term-env-" });
-      const stateDir = path.join(root, "state");
-      const baseDir = path.join(root, "base");
-      const releaseId = "a".repeat(64);
-      const managedDir = path.join(baseDir, "tools", "antigravity-acp", "linux-x64");
-      const versionDir = path.join(managedDir, "versions", releaseId);
-      const executablePath = path.join(versionDir, "antigravity");
-      yield* fs.makeDirectory(versionDir, { recursive: true });
-      yield* fs.writeFileString(
-        path.join(managedDir, "active.json"),
-        JSON.stringify({ releaseId }),
-      );
-      yield* fs.writeFileString(
-        path.join(versionDir, ".install-complete.json"),
-        JSON.stringify({ executable: { name: "antigravity" } }),
-      );
-      yield* fs.writeFileString(executablePath, "#!/bin/sh\n");
+  it.effect(
+    "resolves direct Antigravity usage launch with isolated env and respects disableSlashCommands",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const processRunner = yield* ProcessRunner.ProcessRunner;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-usage-launch-" });
+        const stateDir = path.join(root, "state");
+        const cwd = path.join(root, "repo");
+        yield* fs.makeDirectory(cwd, { recursive: true });
+        const executablePath = path.join(root, "managed", "antigravity");
 
-      const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
-        deriveProviderInstanceConfigMap,
-        serverSettings,
-        path,
-        rawProviderInstanceId: "antigravity_main",
-        env: undefined,
-        stateDir,
-        baseDir,
-        fileSystem: fs,
-        platform: "linux",
-        architecture: "x64",
-        homeDirectory: root,
-      });
+        const fakeInstallation = AntigravityInstallation.AntigravityInstallation.of({
+          managedDirectory: path.join(root, "managed"),
+          resolve: () =>
+            Effect.succeed({
+              executablePath,
+              source: "managed",
+              version: "1.5.1",
+              managedVersionDirectory: path.join(root, "managed"),
+            }),
+          acquire: () =>
+            Effect.succeed({
+              executablePath,
+              source: "managed",
+              version: "1.5.1",
+              managedVersionDirectory: path.join(root, "managed"),
+            }),
+          compatibility: () => Effect.undefined,
+          state: Effect.die("unused"),
+          changes: Stream.empty,
+          checkForUpdate: Effect.void,
+          start: Effect.die("unused"),
+          cancel: () => Effect.die("unused"),
+          remove: () => Effect.void,
+        });
 
-      expect(environment.GEMINI_HOME).toContain(path.join(stateDir, "providers", "antigravity"));
-      expect(environment.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
-      expect(environment.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
-      expect(environment.SSH_CONNECTION).toBeTruthy();
-      expect(environment.PATH?.startsWith(versionDir)).toBe(true);
-    }).pipe(
-      Effect.provide(
-        ServerSettings.layerTest({
-          providerInstances: {
-            [ProviderInstanceId.make("antigravity_main")]: {
-              driver: ProviderDriverKind.make("antigravity"),
-              config: { authMethod: "oauth-personal" },
-            },
+        const launch = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: {
+            PATH: "/usr/bin",
+            GEMINI_API_KEY: "host-leaked-key",
+            GOOGLE_API_KEY: "host-google-key",
+            GOOGLE_CLOUD_PROJECT: "host-project",
           },
-        }),
+          platform: "linux",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_main",
+          cwd,
+          env: undefined,
+        });
+
+        expect(launch.ephemeral).toBe(true);
+        expect(launch.candidate).toEqual({ shell: executablePath, args: ["-p", "/usage"] });
+        expect(launch.env.GEMINI_HOME).toContain(path.join(stateDir, "providers", "antigravity"));
+        expect(launch.env.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+        expect(launch.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        expect(launch.env.SSH_CONNECTION).toBeTruthy();
+        expect(launch.env.GEMINI_API_KEY).toBeUndefined();
+        expect(launch.env.GOOGLE_API_KEY).toBeUndefined();
+        expect(launch.env.GOOGLE_CLOUD_PROJECT).toBeUndefined();
+
+        // Setting disableSlashCommands: true must drop -p "/usage" so it cannot spend a billed turn.
+        const cliSettingsDir = path.join(root, ".gemini", "antigravity-cli");
+        yield* fs.makeDirectory(cliSettingsDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(cliSettingsDir, "settings.json"),
+          JSON.stringify({ disableSlashCommands: true }),
+        );
+        const interactiveFallback = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: { PATH: "/usr/bin" },
+          platform: "linux",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_main",
+          cwd,
+          env: undefined,
+        });
+        expect(interactiveFallback.candidate).toEqual({ shell: executablePath });
+
+        // Malformed settings JSON must fail closed to interactive mode too.
+        yield* fs.writeFileString(path.join(cliSettingsDir, "settings.json"), "{invalid json");
+        const malformedFallback = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: { PATH: "/usr/bin" },
+          platform: "linux",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_main",
+          cwd,
+          env: undefined,
+        });
+        expect(malformedFallback.candidate).toEqual({ shell: executablePath });
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [ProviderInstanceId.make("antigravity_main")]: {
+                driver: ProviderDriverKind.make("antigravity"),
+                config: { authMethod: "oauth-personal" },
+              },
+            },
+          }),
+        ),
       ),
-    ),
   );
 
-  it.effect("does not prepend '.' to PATH when Antigravity binaryPath is a bare command", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const serverSettings = yield* ServerSettings.ServerSettingsService;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-bare-bin-" });
+  it.effect(
+    "wraps Windows .cmd Antigravity launchers, binds version probe, and never leaks API keys",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-win-cmd-" });
+        const stateDir = path.join(root, "state");
+        const cwd = path.join(root, "repo");
+        yield* fs.makeDirectory(cwd, { recursive: true });
+        const cmdPath = "C:\\Tools\\agy.cmd";
+        const probedCommands: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+        let probedVersionOutput = "agy 1.1.10\n";
 
-      const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
-        deriveProviderInstanceConfigMap,
-        serverSettings,
-        path,
-        rawProviderInstanceId: "antigravity_bare",
-        env: undefined,
-        stateDir: path.join(root, "state"),
-        baseEnv: { PATH: "/usr/bin:/bin" },
-        fileSystem: fs,
-        platform: "linux",
-        architecture: "x64",
-        homeDirectory: root,
-      });
-
-      expect(environment.PATH).toBeUndefined();
-    }).pipe(
-      Effect.provide(
-        ServerSettings.layerTest({
-          providerInstances: {
-            [ProviderInstanceId.make("antigravity_bare")]: {
-              driver: ProviderDriverKind.make("antigravity"),
-              config: { authMethod: "oauth-personal", binaryPath: "agy" },
-            },
+        const fakeProcessRunner = ProcessRunner.ProcessRunner.of({
+          run: (input) => {
+            probedCommands.push({ command: input.command, args: input.args });
+            return Effect.succeed({
+              code: ChildProcessSpawner.ExitCode(0),
+              stdout: probedVersionOutput,
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+              timedOut: false,
+            });
           },
-        }),
+        });
+        const fakeInstallation = AntigravityInstallation.AntigravityInstallation.of({
+          managedDirectory: path.join(root, "managed"),
+          resolve: () =>
+            Effect.succeed({
+              executablePath: cmdPath,
+              source: "override",
+              version: null,
+              managedVersionDirectory: null,
+            }),
+          acquire: () => Effect.die("unused"),
+          compatibility: () => Effect.undefined,
+          state: Effect.die("unused"),
+          changes: Stream.empty,
+          checkForUpdate: Effect.void,
+          start: Effect.die("unused"),
+          cancel: () => Effect.die("unused"),
+          remove: () => Effect.void,
+        });
+
+        // External 1.1.10 launcher stays interactive and preserves exact .cmd via cmd.exe /d /c.
+        const oldLaunch = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner: fakeProcessRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: { SystemRoot: "C:\\Windows" },
+          platform: "win32",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_win",
+          cwd,
+          env: undefined,
+        });
+        expect(probedCommands[0]).toEqual({
+          command: "C:\\Windows\\System32\\cmd.exe",
+          args: ["/d", "/c", cmdPath, "--version"],
+        });
+        expect(oldLaunch.candidate).toEqual({
+          shell: "C:\\Windows\\System32\\cmd.exe",
+          args: ["/d", "/c", cmdPath],
+        });
+
+        // Upgraded 1.5.1 launcher enables print mode on that exact .cmd.
+        probedVersionOutput = "agy 1.5.1\n";
+        const newLaunch = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner: fakeProcessRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: { SystemRoot: "C:\\Windows" },
+          platform: "win32",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_win",
+          cwd,
+          env: undefined,
+        });
+        expect(newLaunch.candidate).toEqual({
+          shell: "C:\\Windows\\System32\\cmd.exe",
+          args: ["/d", "/c", cmdPath, "-p", "/usage"],
+        });
+
+        // API-key Antigravity instances are rejected for usage checks and never leak keys to normal terminals.
+        const keyUsageResult = yield* TerminalManager.resolveAntigravityUsageTerminalLaunch({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          antigravityInstallation: fakeInstallation,
+          processRunner: fakeProcessRunner,
+          fileSystem: fs,
+          path,
+          stateDir,
+          baseEnv: {},
+          platform: "win32",
+          homeDirectory: root,
+          rawProviderInstanceId: "antigravity_key",
+          cwd,
+          env: undefined,
+        }).pipe(Effect.result);
+        expect(keyUsageResult._tag).toBe("Failure");
+
+        const generalEnv = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          path,
+          rawProviderInstanceId: "antigravity_key",
+          env: undefined,
+        });
+        expect(generalEnv.GEMINI_API_KEY).toBeUndefined();
+        expect(generalEnv.GOOGLE_API_KEY).toBeUndefined();
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [ProviderInstanceId.make("antigravity_win")]: {
+                driver: ProviderDriverKind.make("antigravity"),
+                config: { authMethod: "oauth-personal", binaryPath: "C:\\Tools\\agy.cmd" },
+              },
+              [ProviderInstanceId.make("antigravity_key")]: {
+                driver: ProviderDriverKind.make("antigravity"),
+                config: { authMethod: "gemini-api-key", apiKey: "secret-key-should-not-leak" },
+              },
+            },
+          }),
+        ),
       ),
-    ),
+  );
+
+  it.effect(
+    "auto-closes ephemeral Antigravity usage sessions after viewer detach without persisting history",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { manager, ptyAdapter, logsDir } = yield* createManager(5, {
+          ephemeralDetachGraceMs: 25,
+          resolveAntigravityUsageLaunch: () =>
+            Effect.succeed({
+              candidate: { shell: "/opt/antigravity/antigravity", args: ["-p", "/usage"] },
+              env: { GEMINI_HOME: "/tmp/antigravity-profile" },
+              ephemeral: true,
+            }),
+        });
+
+        const outputReceived = yield* Deferred.make<void>();
+        const closedReceived = yield* Deferred.make<void>();
+        const detach = yield* manager.attachStream(
+          {
+            threadId: "__t3-antigravity-usage__",
+            terminalId: "usage-1",
+            cwd: process.cwd(),
+            providerInstanceId: ProviderInstanceId.make("antigravity_main"),
+            launchMode: "antigravityUsage",
+          },
+          (event) =>
+            event.type === "output"
+              ? Deferred.succeed(outputReceived, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          undefined,
+          "viewer-1",
+        );
+        const unsubscribe = yield* manager.subscribe((event) =>
+          event.type === "closed" && event.terminalId === "usage-1"
+            ? Deferred.succeed(closedReceived, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+        expect(ptyAdapter.spawnInputs).toHaveLength(1);
+        expect(ptyAdapter.spawnInputs[0]?.shell).toBe("/opt/antigravity/antigravity");
+        expect(ptyAdapter.spawnInputs[0]?.args).toEqual(["-p", "/usage"]);
+
+        ptyAdapter.processes[0]?.emitData("Quota: 95% remaining\r\n");
+        yield* Deferred.await(outputReceived);
+        // No transcript history file should be written for ephemeral usage checks.
+        const logFiles = yield* fs.readDirectory(logsDir).pipe(Effect.orElseSucceed(() => []));
+        expect(logFiles).toEqual([]);
+
+        // Disconnecting the viewer without an explicit close RPC tears down the ephemeral PTY.
+        detach();
+        yield* TestClock.adjust("30 millis");
+        yield* Deferred.await(closedReceived);
+        expect(ptyAdapter.processes[0]?.killed).toBe(true);
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("restarts a running terminal when the resolved provider environment changes", () =>

@@ -501,7 +501,6 @@ function AntigravityUsageCard({ target }: { readonly target: AntigravityUsageTar
             environmentId: target.environmentId,
             environmentLabel: target.environmentLabel,
             cwd: target.cwd,
-            cliCommand: target.cliCommand,
             instanceId: target.instanceId,
             displayName: target.displayName,
             supportsPrintUsage: target.supportsPrintUsage,

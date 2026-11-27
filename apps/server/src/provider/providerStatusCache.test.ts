@@ -35,7 +35,6 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
   it("hydrates cached provider status while preserving current settings-derived models", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",
-      cliCommand: "antigravity",
       models: [
         {
           slug: "gpt-5-mini",
@@ -84,7 +83,6 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
         ],
         installed: cachedCodex.installed,
         version: cachedCodex.version,
-        cliCommand: "antigravity",
         status: cachedCodex.status,
         auth: cachedCodex.auth,
         checkedAt: cachedCodex.checkedAt,

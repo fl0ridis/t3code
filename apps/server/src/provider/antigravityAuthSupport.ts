@@ -710,6 +710,95 @@ export function makeAntigravityStdoutTransform(
     });
 }
 
+const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+function containsDisableSlashCommands(value: unknown, depth = 0): boolean {
+  if (depth > 8 || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    return value.some((entry) => containsDisableSlashCommands(entry, depth + 1));
+  }
+  const record = value as Record<string, unknown>;
+  if (record.disableSlashCommands === true) return true;
+  return Object.values(record).some((entry) => containsDisableSlashCommands(entry, depth + 1));
+}
+
+/**
+ * Checks whether any effective Antigravity settings file enables `disableSlashCommands`.
+ * Fails closed (`true`) when an existing settings file cannot be read or parsed so `-p "/usage"`
+ * is never passed when slash-command handling might be disabled.
+ */
+export const hasAntigravitySlashCommandsDisabled = Effect.fn(
+  "antigravityAuthSupport.hasAntigravitySlashCommandsDisabled",
+)(function* (input: {
+  readonly geminiHome: string;
+  readonly userHome: string;
+  readonly cwd: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const candidates = new Set([
+    path.join(input.geminiHome, "settings.json"),
+    path.join(input.geminiHome, "antigravity-cli", "settings.json"),
+    path.join(input.userHome, ".gemini", "settings.json"),
+    path.join(input.userHome, ".gemini", "antigravity-cli", "settings.json"),
+    path.join(input.cwd, ".gemini", "settings.json"),
+    path.join(input.cwd, ".gemini", "antigravity-cli", "settings.json"),
+  ]);
+  for (const candidate of candidates) {
+    const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => true));
+    if (!exists) continue;
+    const raw = yield* fs.readFileString(candidate).pipe(Effect.option);
+    if (Option.isNone(raw)) return true;
+    const parsed = decodeUnknownJson(raw.value);
+    if (Option.isNone(parsed)) return true;
+    if (containsDisableSlashCommands(parsed.value)) return true;
+  }
+  return false;
+});
+
+/**
+ * Isolated environment for direct on-demand Antigravity CLI usage checks (OAuth only, never API keys).
+ * Strips conflicting host Google credentials just like `antigravityEnvironment`.
+ */
+export function buildAntigravityUsageTerminalEnvironment(input: {
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly extraEnv?: NodeJS.ProcessEnv | undefined;
+  readonly geminiHome: string;
+  readonly tempDirectory: string;
+  readonly authMethod: "oauth-personal" | "oauth-business";
+  readonly platform: NodeJS.Platform;
+}): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(input.baseEnv)) {
+    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+  }
+  if (input.extraEnv) {
+    for (const [key, value] of Object.entries(input.extraEnv)) {
+      if (value === undefined || removedEnvironmentKeys.has(key.toUpperCase())) continue;
+      const existingKey =
+        input.platform === "win32"
+          ? Object.keys(environment).find(
+              (candidate) => candidate.toLowerCase() === key.toLowerCase(),
+            )
+          : undefined;
+      environment[existingKey ?? key] = value;
+    }
+  }
+  return {
+    ...environment,
+    ...(input.authMethod === "oauth-personal"
+      ? { SSH_CONNECTION: input.baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+      : {}),
+    GEMINI_HOME: input.geminiHome,
+    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    ELECTRON_RUN_AS_NODE: "1",
+    ...(input.platform === "win32"
+      ? { TEMP: input.tempDirectory, TMP: input.tempDirectory }
+      : { TMPDIR: input.tempDirectory }),
+  };
+}
+
 export function makeAntigravityStderrHandler(
   input: {
     readonly onAuthorizationUrl?: (

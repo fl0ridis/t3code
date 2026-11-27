@@ -6,10 +6,10 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
-import { antigravityUsageTerminalCommand } from "@t3tools/shared/usageLimits";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { Platform, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -37,30 +37,36 @@ type AntigravityUsageTerminalScreenProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly cwd: string;
-  readonly cliCommand?: string | undefined;
   readonly instanceId: string;
   readonly displayName: string;
   readonly supportsPrintUsage: boolean;
 }>;
 
-export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTerminalScreenProps) {
+function AntigravityUsageTerminalSessionView({
+  environmentId,
+  environmentLabel,
+  cwd,
+  providerInstanceId,
+  displayName,
+  supportsPrintUsage,
+  onRestart,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly cwd: string;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly displayName: string;
+  readonly supportsPrintUsage: boolean;
+  readonly onRestart: () => void;
+}) {
   const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const contentTopInset = useContentTopInset();
   const retryEnvironment = useRetryEnvironment();
-  const {
-    environmentId: rawEnvironmentId,
-    environmentLabel,
-    cwd,
-    cliCommand,
-    instanceId: rawInstanceId,
-    displayName,
-    supportsPrintUsage,
-  } = route.params;
+  const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardHeight = useKeyboardState((state) => state.height);
 
-  const environmentId = EnvironmentId.make(rawEnvironmentId);
-  const providerInstanceId = ProviderInstanceId.make(rawInstanceId);
   const [terminalId] = useState(() => `antigravity-usage-${uuidv4()}`);
   const terminalKey = `${environmentId}:${ANTIGRAVITY_USAGE_THREAD_ID}:${terminalId}`;
 
@@ -80,15 +86,6 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
   const fontSize = appearance.terminalFontSize;
   const terminalTheme = getMobileTerminalTheme(themeId, appearanceScheme);
 
-  const usageCommand = useMemo(
-    () =>
-      antigravityUsageTerminalCommand({
-        cliCommand,
-        supportsPrintUsage,
-      }),
-    [cliCommand, supportsPrintUsage],
-  );
-
   const [terminalSessionDriver] = useState(() =>
     terminalEnvironment.createSession({
       target: {
@@ -97,7 +94,6 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
         terminalId,
       },
       gridSize: { cols: DEFAULT_TERMINAL_COLS, rows: DEFAULT_TERMINAL_ROWS },
-      initialInput: `${usageCommand}\r`,
       canOperate: () => readEnvironmentScope(environmentId, AuthTerminalOperateScope),
       onExit: () => {},
     }),
@@ -111,6 +107,7 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
             terminalId,
             cwd,
             providerInstanceId,
+            launchMode: "antigravityUsage" as const,
             cols: DEFAULT_TERMINAL_COLS,
             rows: DEFAULT_TERMINAL_ROWS,
           }
@@ -143,6 +140,7 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
       input: {
         threadId: ANTIGRAVITY_USAGE_THREAD_ID,
         terminalId,
+        deleteHistory: true,
       },
     });
   });
@@ -167,6 +165,7 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
   };
 
   const isRunning = terminal.status === "running" || terminal.status === "starting";
+  const bottomInset = Math.max(insets.bottom, isKeyboardVisible ? keyboardHeight : 0);
 
   return (
     <View className="flex-1 bg-screen">
@@ -182,8 +181,8 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
                 {
                   accessibilityLabel: gt("Run /usage again"),
                   icon: "arrow.clockwise",
-                  disabled: terminal.status !== "running",
-                  onPress: () => sendInput(`${usageCommand}\r`),
+                  disabled: terminal.status === "starting",
+                  onPress: onRestart,
                 },
               ]
             : undefined
@@ -199,7 +198,7 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
                 ? themeVariables["--color-card-alt"]
                 : terminalTheme.background,
             paddingTop: contentTopInset,
-            paddingBottom: insets.bottom,
+            paddingBottom: bottomInset,
           }}
         >
           {!isEnvironmentReady ? (
@@ -254,5 +253,30 @@ export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTermin
         </View>
       </ScreenContent>
     </View>
+  );
+}
+
+export function AntigravityUsageTerminalScreen({ route }: AntigravityUsageTerminalScreenProps) {
+  const [runId, setRunId] = useState(0);
+  const {
+    environmentId: rawEnvironmentId,
+    environmentLabel,
+    cwd,
+    instanceId: rawInstanceId,
+    displayName,
+    supportsPrintUsage,
+  } = route.params;
+
+  return (
+    <AntigravityUsageTerminalSessionView
+      key={`${rawEnvironmentId}:${rawInstanceId}:${runId}`}
+      environmentId={EnvironmentId.make(rawEnvironmentId)}
+      environmentLabel={environmentLabel}
+      cwd={cwd}
+      providerInstanceId={ProviderInstanceId.make(rawInstanceId)}
+      displayName={displayName}
+      supportsPrintUsage={supportsPrintUsage}
+      onRestart={() => setRunId((current) => current + 1)}
+    />
   );
 }

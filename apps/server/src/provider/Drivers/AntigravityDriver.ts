@@ -552,11 +552,6 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
-      const cliCommand =
-        path
-          .basename(executable.executablePath)
-          .replace(/\.(?:exe|cmd|bat)$/iu, "")
-          .trim() || undefined;
       return {
         protocolVersion: 1,
         agentCapabilities: {
@@ -570,7 +565,6 @@ export const AntigravityDriver: ProviderDriver<
           title: "Google Antigravity",
           version: executable.version ?? "unknown",
         },
-        ...(cliCommand ? { cliCommand } : {}),
       };
     });
 

@@ -11,7 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   type LimitAccount,
-  antigravityUsageTerminalCommand,
+  antigravitySupportsPrintUsage,
   collectAntigravityUsageTargets,
   displayLimitWindows,
   cursorUsageWindowDetails,
@@ -2038,21 +2038,29 @@ describe("ChatGPT sharing presentation", () => {
 });
 
 describe("Antigravity on-demand usage terminal helpers", () => {
-  it("collects only enabled, installed, authenticated Antigravity providers and gates print mode on >= 1.1.11", () => {
+  it("collects only enabled, installed, authenticated OAuth Antigravity providers and gates print mode on >= 1.1.11", () => {
     const baseAntigravity = provider({
       instanceId: ProviderInstanceId.make("antigravity_main"),
       driver: ProviderDriverKind.make("antigravity"),
       displayName: "Antigravity Work",
       version: "1.5.1",
-      cliCommand: "antigravity",
-      auth: { status: "authenticated", email: "dev@example.com" },
+      auth: { status: "authenticated", type: "oauth-personal", email: "dev@example.com" },
     });
     const oldAntigravity = {
       ...baseAntigravity,
       instanceId: ProviderInstanceId.make("antigravity_old"),
       displayName: "Antigravity Legacy",
       version: "1.1.10",
-      cliCommand: "agy",
+    };
+    const apiKeyAntigravity = {
+      ...baseAntigravity,
+      instanceId: ProviderInstanceId.make("antigravity_key"),
+      auth: { status: "authenticated" as const, type: "gemini-api-key" },
+    };
+    const agentPlatformAntigravity = {
+      ...baseAntigravity,
+      instanceId: ProviderInstanceId.make("antigravity_platform"),
+      auth: { status: "authenticated" as const, type: "agent-platform" },
     };
     const signedOut = {
       ...baseAntigravity,
@@ -2069,7 +2077,14 @@ describe("Antigravity on-demand usage terminal helpers", () => {
             entry: { target: { label: "Desk" } },
             serverConfig: {
               cwd: "/repo",
-              providers: [baseAntigravity, oldAntigravity, signedOut, codex],
+              providers: [
+                baseAntigravity,
+                oldAntigravity,
+                apiKeyAntigravity,
+                agentPlatformAntigravity,
+                signedOut,
+                codex,
+              ],
             },
           },
         ],
@@ -2082,7 +2097,6 @@ describe("Antigravity on-demand usage terminal helpers", () => {
         environmentId: EnvironmentId.make("desk"),
         environmentLabel: "Desk",
         cwd: "/repo",
-        cliCommand: "antigravity",
         instanceId: ProviderInstanceId.make("antigravity_main"),
         displayName: "Antigravity Work",
         email: "dev@example.com",
@@ -2095,7 +2109,6 @@ describe("Antigravity on-demand usage terminal helpers", () => {
         environmentId: EnvironmentId.make("desk"),
         environmentLabel: "Desk",
         cwd: "/repo",
-        cliCommand: "agy",
         instanceId: ProviderInstanceId.make("antigravity_old"),
         displayName: "Antigravity Legacy",
         email: "dev@example.com",
@@ -2106,25 +2119,21 @@ describe("Antigravity on-demand usage terminal helpers", () => {
     ]);
   });
 
-  it("uses the server-resolved CLI command and safely falls back to agy", () => {
-    expect(antigravityUsageTerminalCommand({ cliCommand: "agy", supportsPrintUsage: true })).toBe(
-      'agy -p "/usage"',
-    );
-    expect(antigravityUsageTerminalCommand({ cliCommand: "agy", supportsPrintUsage: false })).toBe(
-      "agy",
-    );
-    expect(
-      antigravityUsageTerminalCommand({ cliCommand: "antigravity", supportsPrintUsage: true }),
-    ).toBe('antigravity -p "/usage"');
-    expect(
-      antigravityUsageTerminalCommand({ cliCommand: "antigravity", supportsPrintUsage: false }),
-    ).toBe("antigravity");
-    expect(
-      antigravityUsageTerminalCommand({ cliCommand: "agy-beta", supportsPrintUsage: true }),
-    ).toBe('agy-beta -p "/usage"');
-    expect(antigravityUsageTerminalCommand({ supportsPrintUsage: true })).toBe('agy -p "/usage"');
-    expect(
-      antigravityUsageTerminalCommand({ cliCommand: "agy; rm -rf /", supportsPrintUsage: true }),
-    ).toBe('agy -p "/usage"');
+  it("requires strict complete semver >= 1.1.11 for print mode and rejects malformed versions", () => {
+    expect(antigravitySupportsPrintUsage("1.1.11")).toBe(true);
+    expect(antigravitySupportsPrintUsage("v1.5.1")).toBe(true);
+    expect(antigravitySupportsPrintUsage("1.2.0-beta.1")).toBe(true);
+    expect(antigravitySupportsPrintUsage("1.1.11+build.4")).toBe(true);
+
+    expect(antigravitySupportsPrintUsage("1.1.10")).toBe(false);
+    expect(antigravitySupportsPrintUsage("1.1.11-beta.1")).toBe(false);
+    expect(antigravitySupportsPrintUsage("1..1.11")).toBe(false);
+    expect(antigravitySupportsPrintUsage("1.1.11-")).toBe(false);
+    expect(antigravitySupportsPrintUsage("2")).toBe(false);
+    expect(antigravitySupportsPrintUsage("01.2.0")).toBe(false);
+    expect(antigravitySupportsPrintUsage("unknown")).toBe(false);
+    expect(antigravitySupportsPrintUsage("")).toBe(false);
+    expect(antigravitySupportsPrintUsage(null)).toBe(false);
+    expect(antigravitySupportsPrintUsage(undefined)).toBe(false);
   });
 });

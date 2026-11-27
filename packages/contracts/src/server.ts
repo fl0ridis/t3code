@@ -295,8 +295,6 @@ export const ServerProvider = Schema.Struct({
   enabled: Schema.Boolean,
   installed: Schema.Boolean,
   version: Schema.NullOr(TrimmedNonEmptyString),
-  /** Resolved CLI executable name (basename only, e.g. `agy` or `antigravity`), when known. */
-  cliCommand: Schema.optionalKey(TrimmedNonEmptyString),
   // Version reported by the installed CLI for a local provider with a separate
   // server. Null means unknown; absence keeps legacy snapshots on `version`.
   installedVersion: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),

@@ -1,21 +1,19 @@
 import { useAtomMount } from "@effect/atom-react";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { AuthTerminalOperateScope, ProviderDriverKind } from "@t3tools/contracts";
 import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   readTerminalOutputUpdate,
   type TerminalOutputCursor,
   type TerminalSessionState,
 } from "@t3tools/client-runtime/state/terminal";
-import {
-  antigravityUsageTerminalCommand,
-  type AntigravityUsageTarget,
-} from "@t3tools/shared/usageLimits";
+import { type AntigravityUsageTarget } from "@t3tools/shared/usageLimits";
 import { T, useGT, Var } from "gt-react";
 import { RotateCwIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { ensureLocalApi } from "../../localApi";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
 import { attachedTerminalSessionAtom } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -38,7 +36,7 @@ import {
 } from "../ui/dialog";
 
 const ANTIGRAVITY_USAGE_THREAD_ID = "__t3-antigravity-usage__";
-const INITIAL_COMMAND_FALLBACK_DELAY_MS = 600;
+const CLOSE_DEFER_MS = 50;
 let nextUsageTerminalCounter = 0;
 
 function createUsageTerminalId(): string {
@@ -49,18 +47,20 @@ function createUsageTerminalId(): string {
 function AntigravityUsageTerminalBody({
   target,
   cwd,
+  onRestart,
 }: {
   readonly target: AntigravityUsageTarget;
   readonly cwd: string;
+  readonly onRestart: () => void;
 }) {
   const gt = useGT();
   const [terminalId] = useState(createUsageTerminalId);
   const [surfaceError, setSurfaceError] = useState<string | null>(null);
   const [sessionStatus, setSessionStatus] = useState<TerminalSessionState["status"]>("starting");
+  const canOperateTerminal = useEnvironmentScope(target.environmentId, AuthTerminalOperateScope);
   const terminalRef = useRef<GhosttyTerminalSurface | null>(null);
   const outputCursorRef = useRef<TerminalOutputCursor>(INITIAL_TERMINAL_OUTPUT_CURSOR);
-  const hasSentInitialCommandRef = useRef(false);
-  const fallbackTimerRef = useRef<number | null>(null);
+  const pendingCloseTimerRef = useRef<number | null>(null);
 
   const runTerminalWrite = useAtomCommand(terminalEnvironment.write);
   const runTerminalResize = useAtomCommand(terminalEnvironment.resize);
@@ -71,10 +71,12 @@ function AntigravityUsageTerminalBody({
     terminalId,
     cwd,
     providerInstanceId: target.instanceId,
+    launchMode: "antigravityUsage",
   });
   useAtomMount(sessionAtom);
 
   const sendData = useEffectEvent(async (data: string) => {
+    if (!canOperateTerminal) return;
     await runTerminalWrite({
       environmentId: target.environmentId,
       input: {
@@ -86,6 +88,7 @@ function AntigravityUsageTerminalBody({
   });
 
   const sendResize = useEffectEvent(async (cols: number, rows: number) => {
+    if (!canOperateTerminal) return;
     await runTerminalResize({
       environmentId: target.environmentId,
       input: {
@@ -97,56 +100,28 @@ function AntigravityUsageTerminalBody({
     });
   });
 
-  const sendUsageCommand = useEffectEvent(() => {
-    const command = antigravityUsageTerminalCommand({
-      cliCommand: target.cliCommand,
-      supportsPrintUsage: target.supportsPrintUsage,
-    });
-    void sendData(`${command}\r`);
-  });
-
   const closeTerminal = useEffectEvent(() => {
     void runTerminalClose({
       environmentId: target.environmentId,
       input: {
         threadId: ANTIGRAVITY_USAGE_THREAD_ID,
         terminalId,
+        deleteHistory: true,
       },
     });
   });
 
-  const maybeRunInitialCommand = useEffectEvent((session: TerminalSessionState) => {
-    if (hasSentInitialCommandRef.current || session.status !== "running") return;
-    const hasPromptOutput = session.output.retainedBytes > 0;
-    if (hasPromptOutput) {
-      hasSentInitialCommandRef.current = true;
-      if (fallbackTimerRef.current !== null) {
-        window.clearTimeout(fallbackTimerRef.current);
-        fallbackTimerRef.current = null;
-      }
-      sendUsageCommand();
-      return;
-    }
-    if (fallbackTimerRef.current === null) {
-      fallbackTimerRef.current = window.setTimeout(() => {
-        fallbackTimerRef.current = null;
-        if (hasSentInitialCommandRef.current) return;
-        const latest = appAtomRegistry.get(sessionAtom);
-        if (latest.status !== "running") return;
-        hasSentInitialCommandRef.current = true;
-        sendUsageCommand();
-      }, INITIAL_COMMAND_FALLBACK_DELAY_MS);
-    }
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the ephemeral PTY session is terminated when the dialog closes or unmounts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- defers ephemeral PTY teardown past React StrictMode double-mount while still closing promptly on real unmount
   useEffect(() => {
+    if (pendingCloseTimerRef.current !== null) {
+      window.clearTimeout(pendingCloseTimerRef.current);
+      pendingCloseTimerRef.current = null;
+    }
     return () => {
-      if (fallbackTimerRef.current !== null) {
-        window.clearTimeout(fallbackTimerRef.current);
-        fallbackTimerRef.current = null;
-      }
-      closeTerminal();
+      pendingCloseTimerRef.current = window.setTimeout(() => {
+        pendingCloseTimerRef.current = null;
+        closeTerminal();
+      }, CLOSE_DEFER_MS);
     };
   }, []);
 
@@ -196,7 +171,6 @@ function AntigravityUsageTerminalBody({
         if (latest.error !== null) {
           terminal.write(`\r\n[terminal] ${latest.error}\r\n`);
         }
-        maybeRunInitialCommand(latest);
 
         let previous = latest;
         unsubscribe = appAtomRegistry.subscribe(sessionAtom, (next) => {
@@ -213,7 +187,6 @@ function AntigravityUsageTerminalBody({
           if (prev.status !== "running" && next.status === "running") {
             terminal.resendSize();
           }
-          maybeRunInitialCommand(next);
         });
         terminal.focus();
       })
@@ -283,11 +256,8 @@ function AntigravityUsageTerminalBody({
           <Button
             variant="outline"
             size="sm"
-            disabled={sessionStatus !== "running"}
-            onClick={() => {
-              sendUsageCommand();
-              terminalRef.current?.focus();
-            }}
+            disabled={!canOperateTerminal || sessionStatus === "starting"}
+            onClick={onRestart}
           >
             <RotateCwIcon className="size-3.5" aria-hidden="true" />
             <T>Run /usage again</T>
@@ -308,12 +278,18 @@ export default function AntigravityUsageTerminalDialog({
   readonly target: AntigravityUsageTarget | null;
   readonly onOpenChange: (open: boolean) => void;
 }) {
+  const [runId, setRunId] = useState(0);
   const open = target !== null && target.cwd !== undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-3xl">
         {target !== null && target.cwd !== undefined ? (
-          <AntigravityUsageTerminalBody key={target.key} target={target} cwd={target.cwd} />
+          <AntigravityUsageTerminalBody
+            key={`${target.key}:${runId}`}
+            target={target}
+            cwd={target.cwd}
+            onRestart={() => setRunId((current) => current + 1)}
+          />
         ) : null}
       </DialogPopup>
     </Dialog>

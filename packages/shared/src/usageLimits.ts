@@ -174,13 +174,16 @@ export type LimitPresentations = ReadonlyMap<
 
 /** Versions before 1.1.11 treat `agy -p "/usage"` as a billed LLM turn rather than a read-only slash command. */
 const ANTIGRAVITY_PRINT_USAGE_MIN_VERSION = "1.1.11";
-const SAFE_CLI_COMMAND_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const STRICT_SEMVER_PATTERN =
+  /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+const ANTIGRAVITY_API_KEY_AUTH_TYPES = new Set(["gemini-api-key", "agent-platform"]);
 
-function antigravitySupportsPrintUsage(version: string | null | undefined): boolean {
-  if (!version) return false;
+export function antigravitySupportsPrintUsage(version: string | null | undefined): boolean {
+  const trimmed = version?.trim();
+  if (!trimmed || !STRICT_SEMVER_PATTERN.test(trimmed)) return false;
   return (
-    parseSemver(version) !== null &&
-    compareSemverVersions(version, ANTIGRAVITY_PRINT_USAGE_MIN_VERSION) >= 0
+    parseSemver(trimmed) !== null &&
+    compareSemverVersions(trimmed, ANTIGRAVITY_PRINT_USAGE_MIN_VERSION) >= 0
   );
 }
 
@@ -189,7 +192,6 @@ export interface AntigravityUsageTarget {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly cwd: string | undefined;
-  readonly cliCommand: string | undefined;
   readonly instanceId: ProviderInstanceId;
   readonly displayName: string;
   readonly email: string | undefined;
@@ -211,7 +213,8 @@ export function collectAntigravityUsageTargets(
         !provider.enabled ||
         !provider.installed ||
         !isProviderAvailable(provider) ||
-        provider.auth.status !== "authenticated"
+        provider.auth.status !== "authenticated" ||
+        (provider.auth.type !== undefined && ANTIGRAVITY_API_KEY_AUTH_TYPES.has(provider.auth.type))
       ) {
         continue;
       }
@@ -221,7 +224,6 @@ export function collectAntigravityUsageTargets(
         environmentId,
         environmentLabel: presentation.entry.target.label,
         cwd: config.cwd,
-        cliCommand: provider.cliCommand,
         instanceId: provider.instanceId,
         displayName:
           provider.displayName?.trim() || PROVIDER_DISPLAY_NAMES[provider.driver] || "Antigravity",
@@ -233,20 +235,6 @@ export function collectAntigravityUsageTargets(
     }
   }
   return targets;
-}
-
-/**
- * Invokes the server-resolved Antigravity CLI on demand; omits `-p "/usage"` when version < 1.1.11
- * so older builds never spend a billed turn.
- */
-export function antigravityUsageTerminalCommand(input: {
-  readonly cliCommand?: string | undefined;
-  readonly supportsPrintUsage: boolean;
-}): string {
-  const candidate = input.cliCommand?.trim();
-  const command = candidate && SAFE_CLI_COMMAND_PATTERN.test(candidate) ? candidate : "agy";
-  const args = input.supportsPrintUsage ? ' -p "/usage"' : "";
-  return `${command}${args}`;
 }
 
 export function collectExternalUsageLinks(

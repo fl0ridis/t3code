@@ -44,8 +44,8 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
-  settingsSecretLiteral,
 } from "@t3tools/contracts";
+import { antigravitySupportsPrintUsage } from "@t3tools/shared/usageLimits";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -81,10 +81,16 @@ import * as ServerConfig from "../config.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
+import { resolveAntigravityUserHome } from "../provider/Drivers/AntigravitySkills.ts";
+import * as AntigravityInstallation from "../provider/AntigravityInstallation.ts";
+import {
+  buildAntigravityUsageTerminalEnvironment,
+  hasAntigravitySlashCommandsDisabled,
+} from "../provider/antigravityAuthSupport.ts";
 import type { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
-import { expandHomePath, expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
+import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
@@ -150,18 +156,10 @@ const MAX_TERMINAL_LABEL_LENGTH = 128;
 const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
-const decodeAntigravityActiveRelease = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ releaseId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)) }),
-  ),
-);
-const decodeAntigravityInstalledRelease = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      executable: Schema.Struct({ name: Schema.String }),
-    }),
-  ),
-);
+const ANTIGRAVITY_VERSION_PROBE_TIMEOUT = "3 seconds";
+const DEFAULT_EPHEMERAL_DETACH_GRACE_MS = 2_000;
+const STRICT_SEMVER_TOKEN_PATTERN =
+  /\bv?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\b/u;
 
 class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocessCheckError>()(
   "TerminalSubprocessCheckError",
@@ -327,6 +325,12 @@ interface TerminalStartInput {
   readonly rows: number;
 }
 
+export interface DirectTerminalLaunch {
+  readonly candidate: ShellCandidate;
+  readonly env: NodeJS.ProcessEnv;
+  readonly ephemeral: boolean;
+}
+
 interface TerminalSessionState {
   threadId: string;
   terminalId: string;
@@ -353,6 +357,8 @@ interface TerminalSessionState {
   hasRunningSubprocess: boolean;
   childCommandLabel: string | null;
   runtimeEnv: Record<string, string> | null;
+  directLaunch: DirectTerminalLaunch | null;
+  ephemeral: boolean;
   stopOnSettle: boolean;
   startupError: string | null;
 }
@@ -1839,68 +1845,180 @@ interface TerminalManagerOptions {
     Record<string, string>,
     TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
   >;
+  resolveAntigravityUsageLaunch?: (input: {
+    readonly providerInstanceId: string;
+    readonly cwd: string;
+    readonly env: Record<string, string> | undefined;
+  }) => Effect.Effect<
+    DirectTerminalLaunch,
+    TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
+  >;
+  ephemeralDetachGraceMs?: number;
 }
 
-const resolveAntigravityTerminalCliPath = Effect.fn("terminal.resolveAntigravityTerminalCliPath")(
+function buildDirectAntigravityCandidate(
+  executablePath: string,
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform,
+  baseEnv: NodeJS.ProcessEnv,
+): ShellCandidate {
+  if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(executablePath)) {
+    return {
+      shell: windowsCmdPath(baseEnv),
+      args: ["/d", "/c", executablePath, ...args],
+    };
+  }
+  return {
+    shell: executablePath,
+    ...(args.length > 0 ? { args: [...args] } : {}),
+  };
+}
+
+const probeAntigravityExecutableVersion = Effect.fn("terminal.probeAntigravityExecutableVersion")(
   function* (input: {
-    readonly binaryPath: string;
-    readonly baseDir: string | undefined;
-    readonly fileSystem: FileSystem.FileSystem | undefined;
-    readonly path: Path.Path;
-    readonly platform: NodeJS.Platform | undefined;
-    readonly architecture: string | undefined;
-    readonly homeDirectory: string | undefined;
-  }): Effect.fn.Return<string | undefined> {
-    const trimmedBinaryPath = input.binaryPath.trim();
-    if (trimmedBinaryPath.length > 0) {
-      return input.homeDirectory !== undefined
-        ? expandHomePath(trimmedBinaryPath, input.homeDirectory)
-        : trimmedBinaryPath;
-    }
-    if (
-      input.baseDir === undefined ||
-      input.fileSystem === undefined ||
-      input.platform === undefined ||
-      input.architecture === undefined
-    ) {
-      return undefined;
-    }
-    const managedDir = input.path.join(
-      input.baseDir,
-      "tools",
-      "antigravity-acp",
-      `${input.platform}-${input.architecture}`,
+    readonly executablePath: string;
+    readonly platform: NodeJS.Platform;
+    readonly baseEnv: NodeJS.ProcessEnv;
+    readonly env: NodeJS.ProcessEnv;
+    readonly processRunner: ProcessRunner.ProcessRunner["Service"];
+  }): Effect.fn.Return<string | null> {
+    const candidate = buildDirectAntigravityCandidate(
+      input.executablePath,
+      ["--version"],
+      input.platform,
+      input.baseEnv,
     );
-    const activeContents = yield* input.fileSystem
-      .readFileString(input.path.join(managedDir, "active.json"))
-      .pipe(Effect.orElseSucceed((): string | undefined => undefined));
-    const active =
-      activeContents !== undefined ? decodeAntigravityActiveRelease(activeContents) : Option.none();
-    if (Option.isNone(active)) return undefined;
-    const versionDir = input.path.join(managedDir, "versions", active.value.releaseId);
-    const installedContents = yield* input.fileSystem
-      .readFileString(input.path.join(versionDir, ".install-complete.json"))
-      .pipe(Effect.orElseSucceed((): string | undefined => undefined));
-    const installed =
-      installedContents !== undefined
-        ? decodeAntigravityInstalledRelease(installedContents)
-        : Option.none();
-    if (Option.isNone(installed)) return undefined;
-    const executableName = installed.value.executable.name.trim();
-    if (
-      executableName.length === 0 ||
-      executableName.includes("/") ||
-      executableName.includes("\\")
-    ) {
-      return undefined;
-    }
-    const candidate = input.path.join(versionDir, executableName);
-    const exists = yield* input.fileSystem
-      .exists(candidate)
-      .pipe(Effect.orElseSucceed(() => false));
-    return exists ? candidate : undefined;
+    const result = yield* input.processRunner
+      .run({
+        command: candidate.shell,
+        args: candidate.args ?? [],
+        env: input.env,
+        timeout: ANTIGRAVITY_VERSION_PROBE_TIMEOUT,
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(result)) return null;
+    if (result.value.timedOut || result.value.code !== 0) return null;
+    const match = `${result.value.stdout}\n${result.value.stderr}`.match(
+      STRICT_SEMVER_TOKEN_PATTERN,
+    );
+    return match?.[0] ?? null;
   },
 );
+
+export const resolveAntigravityUsageTerminalLaunch = Effect.fn(
+  "terminal.resolveAntigravityUsageTerminalLaunch",
+)(function* (input: {
+  readonly deriveProviderInstanceConfigMap: typeof deriveProviderInstanceConfigMap;
+  readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
+  readonly antigravityInstallation: AntigravityInstallation.AntigravityInstallation["Service"];
+  readonly processRunner: ProcessRunner.ProcessRunner["Service"];
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly stateDir: string;
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  readonly homeDirectory: string;
+  readonly rawProviderInstanceId: string;
+  readonly cwd: string;
+  readonly env: Record<string, string> | undefined;
+}): Effect.fn.Return<
+  DirectTerminalLaunch,
+  TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
+> {
+  const providerInstanceId = ProviderInstanceId.make(input.rawProviderInstanceId);
+  const settings = yield* input.serverSettings.getSettings.pipe(
+    Effect.mapError((cause) => new TerminalProviderEnvironmentError({ providerInstanceId, cause })),
+  );
+  const instance = input.deriveProviderInstanceConfigMap(settings)[providerInstanceId];
+  if (instance === undefined) {
+    return yield* new TerminalProviderInstanceNotFoundError({ providerInstanceId });
+  }
+  if (instance.driver !== "antigravity") {
+    return yield* new TerminalProviderEnvironmentError({
+      providerInstanceId,
+      cause: new Error("Antigravity usage launch requires an Antigravity provider instance."),
+    });
+  }
+  const decoded = decodeAntigravitySettings(instance.config ?? {});
+  const antigravityConfig = Option.isSome(decoded) ? decoded.value : undefined;
+  const authMethod = antigravityConfig?.authMethod ?? "oauth-personal";
+  if (authMethod !== "oauth-personal" && authMethod !== "oauth-business") {
+    return yield* new TerminalProviderEnvironmentError({
+      providerInstanceId,
+      cause: new Error(
+        "Subscription usage checks are only available for Google account Antigravity instances.",
+      ),
+    });
+  }
+
+  const mergedInstanceEnv = yield* mergeProviderInstanceEnvironment(
+    instance.environment,
+    input.env ?? {},
+  );
+  const profileKey = NodeCrypto.createHash("sha256").update(providerInstanceId).digest("hex");
+  const geminiHome = input.path.join(input.stateDir, "providers", "antigravity", profileKey);
+  const tempDirectory = input.path.join(input.stateDir, "antigravity-tmp", profileKey.slice(0, 12));
+  const userHome = resolveAntigravityUserHome(input.platform, input.baseEnv, input.homeDirectory);
+
+  const directEnv = stripAppImageRuntimeEnv({
+    ...buildAntigravityUsageTerminalEnvironment({
+      baseEnv: input.baseEnv,
+      extraEnv: mergedInstanceEnv,
+      geminiHome,
+      tempDirectory,
+      authMethod,
+      platform: input.platform,
+    }),
+    TERM_PROGRAM: "t3code",
+    TERM_PROGRAM_VERSION: packageJson.version,
+    COLORTERM: input.baseEnv.COLORTERM || "truecolor",
+  });
+
+  const executable = yield* input.antigravityInstallation
+    .resolve(antigravityConfig?.binaryPath, directEnv)
+    .pipe(
+      Effect.mapError(
+        (cause) => new TerminalProviderEnvironmentError({ providerInstanceId, cause }),
+      ),
+    );
+
+  // Bind version verification strictly to the exact executable selected for launch.
+  const verifiedVersion =
+    executable.version ??
+    (yield* probeAntigravityExecutableVersion({
+      executablePath: executable.executablePath,
+      platform: input.platform,
+      baseEnv: input.baseEnv,
+      env: directEnv,
+      processRunner: input.processRunner,
+    }));
+
+  const slashCommandsDisabled = yield* hasAntigravitySlashCommandsDisabled({
+    geminiHome,
+    userHome,
+    cwd: input.cwd,
+  }).pipe(
+    Effect.provideService(FileSystem.FileSystem, input.fileSystem),
+    Effect.provideService(Path.Path, input.path),
+  );
+
+  const args =
+    antigravitySupportsPrintUsage(verifiedVersion) && !slashCommandsDisabled
+      ? ["-p", "/usage"]
+      : [];
+
+  return {
+    candidate: buildDirectAntigravityCandidate(
+      executable.executablePath,
+      args,
+      input.platform,
+      input.baseEnv,
+    ),
+    env: directEnv,
+    ephemeral: true,
+  };
+});
 
 export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   "terminal.resolveProviderInstanceTerminalEnvironment",
@@ -1910,13 +2028,6 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   readonly path: Path.Path;
   readonly rawProviderInstanceId: string;
   readonly env: Record<string, string> | undefined;
-  readonly stateDir?: string | undefined;
-  readonly baseDir?: string | undefined;
-  readonly baseEnv?: NodeJS.ProcessEnv | undefined;
-  readonly fileSystem?: FileSystem.FileSystem | undefined;
-  readonly platform?: NodeJS.Platform | undefined;
-  readonly architecture?: string | undefined;
-  readonly homeDirectory?: string | undefined;
 }) {
   const providerInstanceId = ProviderInstanceId.make(input.rawProviderInstanceId);
   const settings = yield* input.serverSettings.getSettings.pipe(
@@ -1944,63 +2055,6 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
         Effect.provideService(Path.Path, input.path),
       );
     }
-  } else if (instance.driver === "antigravity") {
-    const config = decodeAntigravitySettings(instance.config ?? {});
-    if (Option.isSome(config)) {
-      const antigravityConfig = config.value;
-      const apiKey = settingsSecretLiteral(antigravityConfig.apiKey);
-      const credential =
-        antigravityConfig.authMethod === "gemini-api-key" && apiKey
-          ? { GEMINI_API_KEY: apiKey }
-          : antigravityConfig.authMethod === "agent-platform" && apiKey
-            ? { GOOGLE_API_KEY: apiKey }
-            : {};
-      const profileKey = NodeCrypto.createHash("sha256").update(providerInstanceId).digest("hex");
-      const geminiHome =
-        input.stateDir !== undefined
-          ? input.path.join(input.stateDir, "providers", "antigravity", profileKey)
-          : undefined;
-      const cliPath = yield* resolveAntigravityTerminalCliPath({
-        binaryPath: antigravityConfig.binaryPath,
-        baseDir: input.baseDir,
-        fileSystem: input.fileSystem,
-        path: input.path,
-        platform: input.platform,
-        architecture: input.architecture,
-        homeDirectory: input.homeDirectory,
-      });
-      const cliDir =
-        cliPath !== undefined && input.path.isAbsolute(cliPath)
-          ? input.path.dirname(cliPath)
-          : undefined;
-      const effectivePlatform = input.platform ?? "linux";
-      const hostEnv = input.baseEnv ?? {};
-      const pathKey =
-        effectivePlatform === "win32"
-          ? (Object.keys(resolved).find((candidate) => candidate.toLowerCase() === "path") ??
-            Object.keys(hostEnv).find((candidate) => candidate.toLowerCase() === "path") ??
-            "PATH")
-          : "PATH";
-      const existingPath = resolved[pathKey] ?? hostEnv[pathKey];
-      const mergedPath =
-        cliDir !== undefined
-          ? mergePathEntries(cliDir, existingPath, effectivePlatform)
-          : undefined;
-      resolved = {
-        ...resolved,
-        ...credential,
-        ...(geminiHome !== undefined ? { GEMINI_HOME: geminiHome } : {}),
-        ...(antigravityConfig.authMethod === "oauth-personal"
-          ? {
-              SSH_CONNECTION:
-                resolved.SSH_CONNECTION || hostEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
-            }
-          : {}),
-        AGY_ACP_FORCE_FILE_STORAGE: "1",
-        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-        ...(mergedPath !== undefined ? { [pathKey]: mergedPath } : {}),
-      };
-    }
   }
 
   return Object.fromEntries(
@@ -2018,10 +2072,13 @@ export const make = Effect.fn("TerminalManager.make")(function* (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const antigravityInstallation = yield* Effect.serviceOption(
+    AntigravityInstallation.AntigravityInstallation,
+  );
+  const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const architecture = yield* HostProcess.Architecture;
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const baseEnv = yield* HostProcess.Environment;
   const resolveProviderInstanceEnvironment = Effect.fn(
@@ -2033,14 +2090,36 @@ export const make = Effect.fn("TerminalManager.make")(function* (
       path,
       rawProviderInstanceId,
       env,
-      stateDir,
-      baseDir,
-      baseEnv,
-      fileSystem,
-      platform,
-      architecture,
-      homeDirectory,
     }),
+  );
+  const resolveAntigravityUsageLaunch = Effect.fn("terminal.resolveAntigravityUsageLaunch")(
+    function* (input: {
+      readonly providerInstanceId: string;
+      readonly cwd: string;
+      readonly env: Record<string, string> | undefined;
+    }) {
+      if (Option.isNone(antigravityInstallation)) {
+        return yield* new TerminalProviderEnvironmentError({
+          providerInstanceId: ProviderInstanceId.make(input.providerInstanceId),
+          cause: new Error("Antigravity installation service is unavailable."),
+        });
+      }
+      return yield* resolveAntigravityUsageTerminalLaunch({
+        deriveProviderInstanceConfigMap: deriveConfigMap,
+        serverSettings,
+        antigravityInstallation: antigravityInstallation.value,
+        processRunner,
+        fileSystem,
+        path,
+        stateDir,
+        baseEnv,
+        platform,
+        homeDirectory,
+        rawProviderInstanceId: input.providerInstanceId,
+        cwd: input.cwd,
+        env: input.env,
+      });
+    },
   );
   return yield* makeWithOptions({
     logsDir: terminalLogsDir,
@@ -2055,6 +2134,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,
     unregisterTerminal: portDiscovery.unregisterTerminal,
     resolveProviderInstanceEnvironment,
+    resolveAntigravityUsageLaunch,
   });
 });
 
@@ -2077,24 +2157,47 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const baseEnv = options.env ?? process.env;
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
   const processRunner = yield* ProcessRunner.ProcessRunner;
-  const resolveLaunchInputEnvironment = Effect.fn("terminal.resolveLaunchInputEnvironment")(
-    function* <Input extends TerminalOpenInput | TerminalAttachInput>(
-      input: Input,
-    ): Effect.fn.Return<
-      Input,
-      TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
-    > {
-      if (input.providerInstanceId === undefined) return input;
-      const resolver = options.resolveProviderInstanceEnvironment;
-      if (resolver === undefined) {
+  const ephemeralDetachGraceMs =
+    options.ephemeralDetachGraceMs ?? DEFAULT_EPHEMERAL_DETACH_GRACE_MS;
+  const resolveLaunchInput = Effect.fn("terminal.resolveLaunchInput")(function* (
+    input: TerminalOpenInput,
+  ): Effect.fn.Return<
+    {
+      readonly input: TerminalOpenInput;
+      readonly directLaunch: DirectTerminalLaunch | null;
+    },
+    TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
+  > {
+    if (input.launchMode === "antigravityUsage") {
+      if (input.providerInstanceId === undefined) {
         return yield* new TerminalProviderInstanceNotFoundError({
-          providerInstanceId: ProviderInstanceId.make(input.providerInstanceId),
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
         });
       }
-      const env = yield* resolver(input.providerInstanceId, input.env);
-      return { ...input, env };
-    },
-  );
+      const resolver = options.resolveAntigravityUsageLaunch;
+      if (resolver === undefined) {
+        return yield* new TerminalProviderEnvironmentError({
+          providerInstanceId: ProviderInstanceId.make(input.providerInstanceId),
+          cause: new Error("Antigravity usage launch resolver is unavailable."),
+        });
+      }
+      const directLaunch = yield* resolver({
+        providerInstanceId: input.providerInstanceId,
+        cwd: input.cwd,
+        env: input.env,
+      });
+      return { input, directLaunch };
+    }
+    if (input.providerInstanceId === undefined) return { input, directLaunch: null };
+    const resolver = options.resolveProviderInstanceEnvironment;
+    if (resolver === undefined) {
+      return yield* new TerminalProviderInstanceNotFoundError({
+        providerInstanceId: ProviderInstanceId.make(input.providerInstanceId),
+      });
+    }
+    const env = yield* resolver(input.providerInstanceId, input.env);
+    return { input: { ...input, env }, directLaunch: null };
+  });
   // Share one process table per poll; per-terminal scans can exhaust PIDs on busy hosts.
   // Timed on success and failure so the poll loop can pace the next query.
   const posixPsCommand = platform === "win32" ? undefined : yield* resolvePosixPsCommand();
@@ -2312,9 +2415,24 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   ): Effect.Effect<A, E, R> => threadLocks.withLock(threadId, effect);
 
   const terminalViewers = new Map<string, Map<string, TerminalViewer>>();
+  const ephemeralDetachFibers = new Map<string, Fiber.Fiber<void, never>>();
   let anonymousViewerCount = 0;
 
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach([...ephemeralDetachFibers.values()], (fiber) => Fiber.interrupt(fiber), {
+      discard: true,
+    }).pipe(Effect.andThen(Effect.sync(() => ephemeralDetachFibers.clear()))),
+  );
+
+  const cancelEphemeralDetach = (sessionKey: string) => {
+    const fiber = ephemeralDetachFibers.get(sessionKey);
+    if (!fiber) return;
+    ephemeralDetachFibers.delete(sessionKey);
+    runFork(Fiber.interrupt(fiber));
+  };
+
   const retainViewer = (sessionKey: string, viewerId: string, grid: TerminalGrid | null) => {
+    cancelEphemeralDetach(sessionKey);
     let viewers = terminalViewers.get(sessionKey);
     if (!viewers) {
       viewers = new Map();
@@ -2924,7 +3042,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             threadId: session.threadId,
             terminalId: session.terminalId,
             sequence: eventStamp.sequence,
-            history: sanitized.visibleText.length > 0 ? session.history : null,
+            history:
+              !session.ephemeral && sanitized.visibleText.length > 0 ? session.history : null,
             data: nextEvent.data,
           } as const;
         }
@@ -3175,53 +3294,61 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       increment(terminalSessionsTotal, { lifecycle: eventType }).pipe(
         Effect.andThen(
           Effect.gen(function* () {
-            const shellCandidates = yield* resolveShellCandidates(
-              shellResolver,
-              platform,
-              baseEnv,
-              session.runtimeEnv?.T3CODE_TERMINAL_SHELL ?? baseEnv.T3CODE_TERMINAL_SHELL,
-            ).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              withShellPreparationTimeout,
-            );
-            const terminalEnv = createTerminalSpawnEnv(
-              baseEnv,
-              session.runtimeEnv,
-              platform,
-              yield* HostProcess.HomeDirectory,
-              session.threadId,
-            );
-            // Append managed install directories so agent commands resolve without shadowing user/system tools.
-            if (
-              options.managedBinaryCacheDir !== undefined &&
-              options.managedBinaryToolsDir !== undefined
-            ) {
-              const managedDirectories = yield* acpRegistryManagedBinaryDirectories({
-                cacheDir: options.managedBinaryCacheDir,
-                toolsDir: options.managedBinaryToolsDir,
+            const directLaunch = session.directLaunch;
+            let shellCandidates: ReadonlyArray<ShellCandidate>;
+            let terminalEnv: NodeJS.ProcessEnv;
+            if (directLaunch !== null) {
+              shellCandidates = [directLaunch.candidate];
+              terminalEnv = directLaunch.env;
+            } else {
+              shellCandidates = yield* resolveShellCandidates(
+                shellResolver,
                 platform,
-                architecture,
-              }).pipe(
+                baseEnv,
+                session.runtimeEnv?.T3CODE_TERMINAL_SHELL ?? baseEnv.T3CODE_TERMINAL_SHELL,
+              ).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
                 withShellPreparationTimeout,
-                Effect.catchTags({ TimeoutError: () => Effect.succeed([]) }),
               );
-              if (managedDirectories.length > 0) {
-                const delimiter = platform === "win32" ? ";" : ":";
-                const pathKey =
-                  platform === "win32"
-                    ? (Object.keys(terminalEnv).find(
-                        (candidate) => candidate.toLowerCase() === "path",
-                      ) ?? "PATH")
-                    : "PATH";
-                const merged = mergePathEntries(
-                  terminalEnv[pathKey],
-                  managedDirectories.join(delimiter),
+              terminalEnv = createTerminalSpawnEnv(
+                baseEnv,
+                session.runtimeEnv,
+                platform,
+                yield* HostProcess.HomeDirectory,
+                session.threadId,
+              );
+              // Append managed install directories so agent commands resolve without shadowing user/system tools.
+              if (
+                options.managedBinaryCacheDir !== undefined &&
+                options.managedBinaryToolsDir !== undefined
+              ) {
+                const managedDirectories = yield* acpRegistryManagedBinaryDirectories({
+                  cacheDir: options.managedBinaryCacheDir,
+                  toolsDir: options.managedBinaryToolsDir,
                   platform,
+                  architecture,
+                }).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                  withShellPreparationTimeout,
+                  Effect.catchTags({ TimeoutError: () => Effect.succeed([]) }),
                 );
-                if (merged !== undefined) {
-                  terminalEnv[pathKey] = merged;
+                if (managedDirectories.length > 0) {
+                  const delimiter = platform === "win32" ? ";" : ":";
+                  const pathKey =
+                    platform === "win32"
+                      ? (Object.keys(terminalEnv).find(
+                          (candidate) => candidate.toLowerCase() === "path",
+                        ) ?? "PATH")
+                      : "PATH";
+                  const merged = mergePathEntries(
+                    terminalEnv[pathKey],
+                    managedDirectories.join(delimiter),
+                    platform,
+                  );
+                  if (merged !== undefined) {
+                    terminalEnv[pathKey] = merged;
+                  }
                 }
               }
             }
@@ -3327,16 +3454,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     deleteHistoryOnClose: boolean,
   ) {
     const key = toSessionKey(threadId, terminalId);
+    cancelEphemeralDetach(key);
     const session = yield* getSession(threadId, terminalId);
     const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
+    const isEphemeral = Option.isSome(session) && session.value.ephemeral;
 
     if (Option.isSome(session)) {
       yield* stopProcess(session.value);
       yield* unregisterTerminal({ threadId, terminalId });
-      yield* persistHistory(threadId, terminalId, session.value.history);
+      if (!isEphemeral) {
+        yield* persistHistory(threadId, terminalId, session.value.history);
+      }
     }
 
-    yield* flushPersist(threadId, terminalId);
+    if (!isEphemeral) {
+      yield* flushPersist(threadId, terminalId);
+    }
 
     const removed = yield* modifyManagerState((state) => {
       closedSessionKeys.add(key);
@@ -3357,7 +3490,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       });
     }
 
-    if (deleteHistoryOnClose) {
+    if (deleteHistoryOnClose || isEphemeral) {
       yield* deleteHistory(threadId, terminalId);
     }
   });
@@ -3591,25 +3724,31 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const openWithWorkspaceLease = Effect.fn("terminal.openLocked")(function* (
     requestedInput: TerminalOpenInput,
+    directLaunch: DirectTerminalLaunch | null,
   ) {
     const terminalId = requestedInput.terminalId;
     yield* assertValidCwd(requestedInput.cwd);
 
     const sessionKey = toSessionKey(requestedInput.threadId, terminalId);
     const input = withSharedGrid(sessionKey, requestedInput);
+    const ephemeral = directLaunch?.ephemeral === true;
     const existing = yield* getSession(input.threadId, terminalId);
     if (Option.isNone(existing)) {
-      yield* flushPersist(input.threadId, terminalId);
-      const inherited = yield* readHistory(input.threadId, terminalId);
-      const history = new BoundedTerminalHistory(
-        historyLineLimit,
-        neutralizeInheritedHistory(
-          inherited.value(),
-          historyLineLimit,
-          Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
-        ),
-        historyByteLimit,
-      );
+      const history = ephemeral
+        ? new BoundedTerminalHistory(historyLineLimit, "", historyByteLimit)
+        : yield* Effect.gen(function* () {
+            yield* flushPersist(input.threadId, terminalId);
+            const inherited = yield* readHistory(input.threadId, terminalId);
+            return new BoundedTerminalHistory(
+              historyLineLimit,
+              neutralizeInheritedHistory(
+                inherited.value(),
+                historyLineLimit,
+                Math.min(historyByteLimit, DEFAULT_MAX_TERMINAL_BUFFER_BYTES),
+              ),
+              historyByteLimit,
+            );
+          });
       const cols = input.cols ?? DEFAULT_OPEN_COLS;
       const rows = input.rows ?? DEFAULT_OPEN_ROWS;
       const session: TerminalSessionState = {
@@ -3638,6 +3777,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         hasRunningSubprocess: false,
         childCommandLabel: null,
         runtimeEnv: normalizedRuntimeEnv(input.env),
+        directLaunch,
+        ephemeral,
         stopOnSettle: input.stopOnSettle ?? false,
         startupError: null,
       };
@@ -3675,11 +3816,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const targetCols = input.cols ?? liveSession.cols;
     const targetRows = input.rows ?? liveSession.rows;
     const runtimeEnvChanged = !Equal.equals(currentRuntimeEnv, nextRuntimeEnv);
+    const directLaunchChanged = !Equal.equals(liveSession.directLaunch, directLaunch);
     const nextWorktreePath =
       input.worktreePath !== undefined ? (input.worktreePath ?? null) : liveSession.worktreePath;
     const launchContextChanged =
       liveSession.cwd !== input.cwd ||
       runtimeEnvChanged ||
+      directLaunchChanged ||
       liveSession.worktreePath !== nextWorktreePath;
 
     if (launchContextChanged) {
@@ -3687,21 +3830,29 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
+      liveSession.directLaunch = directLaunch;
+      liveSession.ephemeral = ephemeral;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
-      yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
+      if (!liveSession.ephemeral) {
+        yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
+      }
     } else if (liveSession.status === "exited" || liveSession.status === "error") {
       liveSession.runtimeEnv = nextRuntimeEnv;
+      liveSession.directLaunch = directLaunch;
+      liveSession.ephemeral = ephemeral;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
       liveSession.pendingProcessEventIndex = 0;
       liveSession.processEventDrainRunning = false;
-      yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
+      if (!liveSession.ephemeral) {
+        yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
+      }
     }
 
     if (!liveSession.process) {
@@ -3725,10 +3876,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return liveSession;
   });
 
-  const openLocked = (input: TerminalOpenInput, supportsSnapshotSequenceState?: boolean) =>
+  const openLocked = (
+    input: TerminalOpenInput,
+    directLaunch: DirectTerminalLaunch | null,
+    supportsSnapshotSequenceState?: boolean,
+  ) =>
     withWorkspaceLease(
       path.resolve(input.worktreePath ?? input.cwd),
-      openWithWorkspaceLease(input).pipe(
+      openWithWorkspaceLease(input, directLaunch).pipe(
         Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
       ),
     );
@@ -3736,7 +3891,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const open: TerminalManager["Service"]["open"] = (input) =>
     withThreadLock(
       input.threadId,
-      resolveLaunchInputEnvironment(input).pipe(Effect.flatMap(openLocked)),
+      resolveLaunchInput(input).pipe(
+        Effect.flatMap(({ input: resolvedInput, directLaunch }) =>
+          openLocked(resolvedInput, directLaunch),
+        ),
+      ),
     );
 
   const getShell = Effect.fn("terminal.getShell")(function* (input: TerminalObserveInput) {
@@ -3763,13 +3922,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         });
       }
 
-      const resolvedInput = yield* resolveLaunchInputEnvironment({
+      const { input: resolvedInput, directLaunch } = yield* resolveLaunchInput({
         ...input,
         terminalId,
         cwd: input.cwd,
       });
       return yield* Effect.uninterruptible(
-        openLocked(resolvedInput, input.supportsSnapshotSequenceState),
+        openLocked(resolvedInput, directLaunch, input.supportsSnapshotSequenceState),
       );
     }
 
@@ -3778,13 +3937,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const targetRows = input.rows ?? session.rows;
 
     if (!input.resume && !session.process && input.cwd && input.restartIfNotRunning === true) {
-      const resolvedInput = yield* resolveLaunchInputEnvironment({
+      const { input: resolvedInput, directLaunch } = yield* resolveLaunchInput({
         ...input,
         terminalId,
         cwd: input.cwd,
       });
       return yield* Effect.uninterruptible(
-        openLocked(resolvedInput, input.supportsSnapshotSequenceState),
+        openLocked(resolvedInput, directLaunch, input.supportsSnapshotSequenceState),
       );
     }
 
@@ -3914,6 +4073,38 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
   };
 
+  const scheduleEphemeralDetach = (threadId: string, terminalId: string) => {
+    const sessionKey = toSessionKey(threadId, terminalId);
+    cancelEphemeralDetach(sessionKey);
+    const fiber = runFork(
+      Effect.sleep(ephemeralDetachGraceMs).pipe(
+        Effect.andThen(
+          withThreadLock(
+            threadId,
+            Effect.gen(function* () {
+              if (ephemeralDetachFibers.get(sessionKey) === fiber) {
+                ephemeralDetachFibers.delete(sessionKey);
+              }
+              if (terminalViewers.has(sessionKey)) return;
+              const session = yield* getSession(threadId, terminalId);
+              if (Option.isNone(session) || !session.value.ephemeral) return;
+              yield* closeSession(threadId, terminalId, true);
+            }),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (ephemeralDetachFibers.get(sessionKey) === fiber) {
+              ephemeralDetachFibers.delete(sessionKey);
+            }
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+    ephemeralDetachFibers.set(sessionKey, fiber);
+  };
+
   /** Retains `viewer` and returns its release, which runs at most once. */
   const retainViewerOnce = (
     input: TerminalObserveInput,
@@ -3928,6 +4119,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       retained = false;
       if (releaseViewer(sessionKey, viewer)) {
         runFork(withThreadLock(input.threadId, applySharedGrid(input.threadId, input.terminalId)));
+        if (!terminalViewers.has(sessionKey)) {
+          scheduleEphemeralDetach(input.threadId, input.terminalId);
+        }
       }
     };
   };
@@ -4316,10 +4510,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         );
         // A drain waits for the key to go idle, which never happens while the shell keeps
         // printing; every reader of the file flushes it first.
-        yield* persistWorker.enqueue(toSessionKey(input.threadId, terminalId), {
-          history: session.history,
-          immediate: true,
-        });
+        if (!session.ephemeral) {
+          yield* persistWorker.enqueue(toSessionKey(input.threadId, terminalId), {
+            history: session.history,
+            immediate: true,
+          });
+        }
         yield* publishEvent({
           type: "cleared",
           threadId: input.threadId,
